@@ -1,9 +1,9 @@
 ## Minimal matchmaking server using `treeform/netty`.
 ##
-## Pairs 2 queued players, observes each player's NAT-mapped P2P UDP endpoint
-## via `csRegisterP2p`, exchanges endpoints for NAT hole punching, waits for
-## handshake confirmation from both players, assigns leader order, and starts
-## the match.
+## Pairs `lobbySize` queued players (default 2), observes each player's
+## NAT-mapped P2P UDP endpoint via `csRegisterP2p`, exchanges endpoints for NAT
+## hole punching, waits for handshake confirmation from all players, assigns
+## leader order, and starts the match.
 
 import std/[algorithm, os, sets, strformat, strutils, tables, times]
 import pkg/[confutils, netty]
@@ -13,7 +13,7 @@ const
   AppDesc = "P2P Bomberman Matchmaker Server"
   DefaultBindHost = "0.0.0.0"
   DefaultBindPort = 1999
-  LobbySize = 2
+  DefaultLobbySize = 2
   ProbeWaitTimeout = 1.5
   PendingProbeTtl = 30.0
 
@@ -30,6 +30,12 @@ type
       name: "port",
       defaultValue: DefaultBindPort,
       desc: "Port to listen on for matchmaking"
+    .}: int
+    lobbySize* {.
+      abbr: "l",
+      name: "lobbySize",
+      defaultValue: DefaultLobbySize,
+      desc: "Number of players required to form a match (minimum 2)"
     .}: int
 
   QueuedPlayer = object
@@ -98,14 +104,15 @@ proc tryFormLobby(
     server: Reactor,
     queue: var seq[QueuedPlayer],
     connToLobby: var Table[uint32, Lobby],
+    lobbySize: int,
     nowSec: float,
 ) =
-  while queue.len >= LobbySize:
-    if not batchProbesReady(queue[0 ..< LobbySize], nowSec):
+  while queue.len >= lobbySize:
+    if not batchProbesReady(queue[0 ..< lobbySize], nowSec):
       break
 
-    let batch = queue[0 ..< LobbySize]
-    queue = queue[LobbySize .. ^1]
+    let batch = queue[0 ..< lobbySize]
+    queue = queue[lobbySize .. ^1]
 
     let lobby = Lobby()
     var endpoints: seq[PeerEndpoint]
@@ -134,17 +141,22 @@ proc tryFormLobby(
       server.sendMsg(lp.conn, ClientServerMsg(kind: csStartHolePunch))
 
     let joined = epSummaries.join(", ")
-    echo fmt"[MM] Formed lobby ({LobbySize} players): {joined}; sent csMatchFound + csStartHolePunch"
+    echo fmt"[MM] Formed lobby ({lobbySize} players): {joined}; sent csMatchFound + csStartHolePunch"
 
 proc main() =
   let cfg = MatchmakerConfig.load(copyrightBanner = AppDesc)
+  if cfg.lobbySize < 2:
+    echo fmt"[MM] Invalid --lobbySize={cfg.lobbySize}; must be at least 2"
+    quit(1)
+
+  let lobbySize = cfg.lobbySize
   var server = newReactor(cfg.host, cfg.port)
   var queue: seq[QueuedPlayer]
   var connToLobby: Table[uint32, Lobby]
   var pendingProbes: Table[uint64, PendingProbe]
   var probeConnIds: HashSet[uint32]
 
-  echo fmt"[MM] Matchmaker listening on {cfg.host}:{cfg.port} (lobby size: {LobbySize})"
+  echo fmt"[MM] Matchmaker listening on {cfg.host}:{cfg.port} (lobby size: {lobbySize})"
 
   while true:
     server.tick()
@@ -191,7 +203,7 @@ proc main() =
             externalPort: qp.p2pPort,
           ))
         queue.add(qp)
-        echo fmt"[MM] Player queued connId={rawMsg.conn.id} netty={rawMsg.conn.address} p2p={qp.p2pHost}:{qp.p2pPort} (local={qp.localP2pPort}, probed={qp.probeReceived}, queue={queue.len}/{LobbySize})"
+        echo fmt"[MM] Player queued connId={rawMsg.conn.id} netty={rawMsg.conn.address} p2p={qp.p2pHost}:{qp.p2pPort} (local={qp.localP2pPort}, probed={qp.probeReceived}, queue={queue.len}/{lobbySize})"
 
       of csRegisterP2p:
         let extHost = rawMsg.conn.address.host
@@ -225,7 +237,7 @@ proc main() =
 
       of csLeaveQueue:
         if queue.removeFromQueue(rawMsg.conn):
-          echo fmt"[MM] Player left queue: {rawMsg.conn.address} (queue={queue.len}/{LobbySize})"
+          echo fmt"[MM] Player left queue: {rawMsg.conn.address} (queue={queue.len}/{lobbySize})"
 
       of csKeepAlive:
         server.sendMsg(rawMsg.conn, ClientServerMsg(kind: csKeepAlive))
@@ -260,8 +272,8 @@ proc main() =
       of csProbeAck, csMatchFound, csStartHolePunch, csStartGame:
         discard
 
-    if queue.len >= LobbySize:
-      tryFormLobby(server, queue, connToLobby, nowSec)
+    if queue.len >= lobbySize:
+      tryFormLobby(server, queue, connToLobby, lobbySize, nowSec)
     if pendingProbes.len > 0:
       prunePendingProbes(pendingProbes, nowSec)
 

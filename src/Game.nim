@@ -153,7 +153,7 @@ func isWalkable(cell: IVec2): bool =
   true
 
 func spawnPosForPlayer(id: int): IVec2 =
-  case id
+  case id mod 4
   of 0: ivec2(1, 1)
   of 1: ivec2(GridCols - 2, GridRows - 2)
   of 2: ivec2(GridCols - 2, 1)
@@ -246,13 +246,13 @@ proc spawnPlayersFromPeers(game: GameState) =
       color: PlayerColors[id mod PlayerColors.len],
     ))
 
-proc allPeersHandshaked(game: GameState): bool =
-  if game.peers.len == 0:
-    return false
+proc handshakedPeerCount(game: GameState): int =
   for status in game.peers.values:
-    if not (status.recvHandshake and status.ackHandshake):
-      return false
-  true
+    if status.recvHandshake and status.ackHandshake:
+      inc result
+
+proc allPeersHandshaked(game: GameState): bool =
+  game.peers.len > 0 and game.handshakedPeerCount() == game.peers.len
 
 proc averagePingMs(game: GameState): float =
   if game.peers.len == 0:
@@ -638,7 +638,9 @@ proc draw(game: GameState) =
     let msg = fmt"{status} {game.serverHost}:{game.serverPort} (local UDP :{game.peerSock.boundPort}, {elapsed}s)..."
     drawText(msg, 40, winH div 2 - 12, 22, RayWhite)
   of gpHolePunching:
-    let msg = fmt"Player {game.myId}: NAT hole punching & P2P handshake ({game.peers.len} peer)..."
+    let readyCount = game.handshakedPeerCount()
+    let noun = if game.peers.len == 1: "peer" else: "peers"
+    let msg = fmt"Player {game.myId}: NAT hole punching & P2P handshake ({readyCount}/{game.peers.len} {noun} ready)..."
     drawText(msg, 40, winH div 2 - 12, 22, RayWhite)
   of gpPlaying:
     game.drawPlaying(winW, winH)

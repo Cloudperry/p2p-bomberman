@@ -17,7 +17,7 @@ Minimalistic base for a grid-based P2P Bomberman-style game using:
 - `src/PeerProtocol.nim` — Raw UDP peer-to-peer protocol (hole punch, handshake, inputs/checksums, leader sync)
 - `src/Input.nim` — Action-mapped input system adapted from `nim-fps-game`
 - `src/RaylibConverters.nim` — Implicit conversions between Nim/`vmath` types and Raylib types
-- `src/Matchmaker.nim` — Matchmaking server pairing 2 players and coordinating NAT hole punching
+- `src/Matchmaker.nim` — Matchmaking server pairing configurable lobbies and coordinating NAT hole punching
 - `src/Game.nim` — Client matchmaking, P2P session, grid simulation, and Raylib rendering
 
 ## Build & Run
@@ -26,15 +26,15 @@ Minimalistic base for a grid-based P2P Bomberman-style game using:
 nimble build
 ```
 
-Run the matchmaker in one terminal (listens on `0.0.0.0:1999` by default):
+Run the matchmaker in one terminal (listens on `0.0.0.0:1999`, lobby size `2` by default):
 
 ```sh
 ./bin/matchmaker
-# or customize bind interface / port:
-./bin/matchmaker --host=0.0.0.0 --port=1999
+# or customize bind interface / port / lobby size:
+./bin/matchmaker --host=0.0.0.0 --port=1999 --lobbySize=3
 ```
 
-Run two game clients (connects to `127.0.0.1:1999` by default, or specify `--host` / `--port` / `--p2pPort`):
+Run game clients matching the lobby size (connects to `127.0.0.1:1999` by default, or specify `--host` / `--port` / `--p2pPort`):
 
 ```sh
 ./bin/distributed-systems --host=192.168.1.10 --port=1999
