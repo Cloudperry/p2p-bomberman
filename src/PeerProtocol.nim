@@ -1,7 +1,7 @@
 ## Peer-to-peer raw UDP protocol for NAT hole punching, handshakes, and
 ## grid-based gameplay synchronization.
 
-import std/[net, nativesockets, oserrors, hashes]
+import std/[hashes, nativesockets, net, oserrors, strformat]
 import pkg/[flatty, vmath]
 
 const
@@ -68,12 +68,14 @@ proc decodePeerMsg*(data: string): PeerMsg =
   ## Deserializes a `PeerMsg` from raw UDP bytes.
   fromFlatty(data, PeerMsg)
 
-proc sendPeerMsg*(ps: PeerSocket, host: string, port: int, msg: PeerMsg) =
-  ## Sends a raw UDP `PeerMsg` to `(host, port)`.
+proc sendPeerMsg*(
+    ps: PeerSocket, host: string, port: int, msg: PeerMsg
+): string {.discardable.} =
+  ## Sends a raw UDP `PeerMsg` to `(host, port)`. Returns an error string on failure.
   try:
     ps.socket.sendTo(host, Port(port), msg.encode())
-  except OSError:
-    discard
+  except OSError as e:
+    result = fmt"OSError({e.errorCode}): {e.msg}"
 
 proc pollPeerPackets*(ps: PeerSocket): seq[ReceivedPeerPacket] =
   ## Drains all currently queued UDP packets from the non-blocking socket.
@@ -90,12 +92,12 @@ proc pollPeerPackets*(ps: PeerSocket): seq[ReceivedPeerPacket] =
       try:
         let msg = decodePeerMsg(buf)
         result.add(ReceivedPeerPacket(host: srcHost, port: srcPort.int, msg: msg))
-      except CatchableError:
-        discard
-    except OSError:
+      except CatchableError as e:
+        echo fmt"[UDP] Decode failed ({n} bytes from {srcHost}:{srcPort.int}): {e.msg}"
+    except OSError as e:
       let err = osLastError()
-      if err.int in {11, 35}: # EAGAIN / EWOULDBLOCK
-        break
+      if err.int notin {11, 35}: # EAGAIN / EWOULDBLOCK
+        echo fmt"[UDP] recvFrom error ({err.int}): {e.msg}"
       break
 
 proc computeStateChecksum*(players: openArray[PlayerSyncState]): uint64 =

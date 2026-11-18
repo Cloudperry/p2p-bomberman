@@ -21,6 +21,7 @@ const
   KeepAliveInterval = 2.0
   ReconnectInterval = 2.0
   HolePunchInterval = 0.10
+  HolePunchLogInterval = 1.0
   InputResendInterval = 0.05
   TickFallbackTimeout = 0.50
 
@@ -65,10 +66,21 @@ type
 
   PeerStatus = object
     endpoint: PeerEndpoint
+    rawEndpoint: PeerEndpoint
     recvHandshake: bool
     ackHandshake: bool
     pingMs: float
     lastHeard: float
+    punchesSent: int
+    handshakesSent: int
+    handshakesAckSent: int
+    holePunchRecv: int
+    handshakeRecv: int
+    handshakeAckRecv: int
+    sendErrors: int
+    lastSendError: string
+    observedHost: string
+    observedPort: int
 
   Player = object
     id: int
@@ -94,6 +106,8 @@ type
     leaderOrder: seq[int]
     peers: Table[int, PeerStatus]
     lastPunchSent: float
+    holePunchStartedAt: float
+    lastHolePunchLog: float
 
     # Grid simulation & lockstep state
     players: seq[Player]
@@ -175,7 +189,7 @@ proc initGame(host: string, port: int, p2pPort: int): GameState =
   result.actions = makeActions(result)
   result.inputSystem = initInputSystem[ActionNames](result.actions)
   result.connectAndQueue(nowSec)
-  echo fmt"Queued at matchmaker {host}:{port} (local UDP :{result.peerSock.boundPort})"
+  echo fmt"[MM] Queued at matchmaker {host}:{port} (local UDP 0.0.0.0:{result.peerSock.boundPort})"
 
 proc toSyncStates(players: seq[Player]): seq[PlayerSyncState] =
   for p in players:
@@ -221,10 +235,36 @@ proc broadcastToPeers(game: GameState, msg: PeerMsg) =
   for status in game.peers.values:
     game.peerSock.sendPeerMsg(status.endpoint.host, status.endpoint.p2pPort, msg)
 
+proc recordSendError(status: var PeerStatus, peerId: int, err: string) =
+  if err.len > 0:
+    inc status.sendErrors
+    if err != status.lastSendError:
+      status.lastSendError = err
+      let ep = status.endpoint
+      echo fmt"[NAT] Send error to peer {peerId} ({ep.host}:{ep.p2pPort}): {err}"
+
+proc recordObservedAddr(
+    status: var PeerStatus,
+    peerId: int,
+    pktKind: PeerMsgKind,
+    pktHost: string,
+    pktPort: int,
+) =
+  if pktHost != status.observedHost or pktPort != status.observedPort:
+    let ep = status.endpoint
+    let prev =
+      if status.observedHost.len > 0:
+        fmt"{status.observedHost}:{status.observedPort}"
+      else:
+        "none"
+    echo fmt"[NAT] Observed peer {peerId} ({pktKind}) from {pktHost}:{pktPort} (prev={prev}, expected={ep.host}:{ep.p2pPort}, hostMatch={pktHost == ep.host}, portMatch={pktPort == ep.p2pPort})"
+    status.observedHost = pktHost
+    status.observedPort = pktPort
+
 proc updateMatchmaking(game: GameState, nowSec: float) =
   if game.serverConn == nil:
     if game.phase == gpSearching and nowSec - game.lastConnectAttempt >= ReconnectInterval:
-      echo fmt"Reconnecting to matchmaker {game.serverHost}:{game.serverPort}..."
+      echo fmt"[MM] Reconnecting to matchmaker {game.serverHost}:{game.serverPort}..."
       game.connectAndQueue(nowSec)
     return
 
@@ -232,7 +272,7 @@ proc updateMatchmaking(game: GameState, nowSec: float) =
 
   for dead in game.nettyClient.deadConnections:
     if game.serverConn != nil and dead.id == game.serverConn.id:
-      echo "Lost connection to matchmaker; retrying..."
+      echo fmt"[MM] Lost connection to matchmaker (phase={game.phase}); retrying..."
       game.serverConn = nil
       if game.phase == gpHolePunching:
         game.phase = gpSearching
@@ -244,7 +284,8 @@ proc updateMatchmaking(game: GameState, nowSec: float) =
     let msg =
       try:
         decodeClientServerMsg(rawMsg.data)
-      except CatchableError:
+      except CatchableError as e:
+        echo fmt"[MM] Failed to decode server message: {e.msg}"
         continue
 
     case msg.kind
@@ -261,13 +302,26 @@ proc updateMatchmaking(game: GameState, nowSec: float) =
           if fixedEp.host in ["127.0.0.1", "::1"] and
               game.serverHost notin ["127.0.0.1", "localhost", "::1", "0.0.0.0"]:
             fixedEp.host = game.serverHost
-          game.peers[fixedEp.id] = PeerStatus(endpoint: fixedEp, lastHeard: nowSec)
-      echo fmt"Match found: myId={game.myId}, peers={game.peers.len}"
+          game.peers[fixedEp.id] = PeerStatus(
+            endpoint: fixedEp,
+            rawEndpoint: ep,
+            lastHeard: nowSec,
+          )
+      echo fmt"[MM] Match found: myId={game.myId}, leaderId={game.leaderId}, peers={game.peers.len}"
+      for id, status in game.peers:
+        let raw = status.rawEndpoint
+        let target = status.endpoint
+        if raw.host != target.host:
+          echo fmt"[NAT] Peer {id}: target={target.host}:{target.p2pPort} (rewritten from {raw.host}:{raw.p2pPort})"
+        else:
+          echo fmt"[NAT] Peer {id}: target={target.host}:{target.p2pPort}"
 
     of csStartHolePunch:
       game.phase = gpHolePunching
+      game.holePunchStartedAt = nowSec
+      game.lastHolePunchLog = nowSec
       game.lastPunchSent = 0.0
-      echo fmt"Starting P2P hole punching (player {game.myId})"
+      echo fmt"[NAT] Starting P2P hole punching (player={game.myId}, localPort={game.peerSock.boundPort})"
 
     of csStartGame:
       game.leaderId = msg.startLeaderId
@@ -277,7 +331,8 @@ proc updateMatchmaking(game: GameState, nowSec: float) =
       game.tickAccum = 0.0
       game.sentLocalTick = false
       game.phase = gpPlaying
-      echo fmt"Match started! player={game.myId}, leader={game.leaderId}, order={game.leaderOrder}"
+      let elapsed = nowSec - game.holePunchStartedAt
+      echo fmt"[MM] Match started after {elapsed:.2f}s! player={game.myId}, leader={game.leaderId}, order={game.leaderOrder}"
       game.nettyClient.disconnect(game.serverConn)
       game.serverConn = nil
       return
@@ -293,16 +348,26 @@ proc handlePeerPackets(game: GameState, nowSec: float) =
   for pkt in game.peerSock.pollPeerPackets():
     case pkt.msg.kind
     of pmHolePunch:
-      if pkt.msg.punchSenderId in game.peers:
-        game.peers[pkt.msg.punchSenderId].lastHeard = nowSec
+      let sid = pkt.msg.punchSenderId
+      if sid in game.peers:
+        game.peers[sid].lastHeard = nowSec
+        inc game.peers[sid].holePunchRecv
+        game.peers[sid].recordObservedAddr(sid, pmHolePunch, pkt.host, pkt.port)
+      else:
+        echo fmt"[NAT] Ignoring pmHolePunch from unknown peer id={sid} at {pkt.host}:{pkt.port} (phase={game.phase})"
 
     of pmHandshake:
       let sid = pkt.msg.handshakeSenderId
       if sid in game.peers:
         game.peers[sid].lastHeard = nowSec
+        game.peers[sid].recordObservedAddr(sid, pmHandshake, pkt.host, pkt.port)
         if not pkt.msg.ack:
+          inc game.peers[sid].handshakeRecv
+          if not game.peers[sid].recvHandshake:
+            let ep = game.peers[sid].endpoint
+            echo fmt"[NAT] Recv initial pmHandshake from peer {sid} via {pkt.host}:{pkt.port} (target={ep.host}:{ep.p2pPort})"
           game.peers[sid].recvHandshake = true
-          game.peerSock.sendPeerMsg(
+          let err = game.peerSock.sendPeerMsg(
             game.peers[sid].endpoint.host,
             game.peers[sid].endpoint.p2pPort,
             PeerMsg(
@@ -312,9 +377,20 @@ proc handlePeerPackets(game: GameState, nowSec: float) =
               timestamp: pkt.msg.timestamp,
             ),
           )
+          inc game.peers[sid].handshakesAckSent
+          game.peers[sid].recordSendError(sid, err)
+          if game.peers[sid].handshakesAckSent == 1:
+            let ep = game.peers[sid].endpoint
+            echo fmt"[NAT] Sent first pmHandshake(ack=true) to peer {sid} at {ep.host}:{ep.p2pPort}"
         else:
+          inc game.peers[sid].handshakeAckRecv
+          let pingMs = max(0.0, (nowSec - pkt.msg.timestamp) * 1000.0)
+          if not game.peers[sid].ackHandshake:
+            echo fmt"[NAT] Recv pmHandshake(ack=true) from peer {sid} via {pkt.host}:{pkt.port} (rtt={pingMs:.1f}ms)"
           game.peers[sid].ackHandshake = true
-          game.peers[sid].pingMs = max(0.0, (nowSec - pkt.msg.timestamp) * 1000.0)
+          game.peers[sid].pingMs = pingMs
+      else:
+        echo fmt"[NAT] Ignoring pmHandshake(ack={pkt.msg.ack}) from unknown peer id={sid} at {pkt.host}:{pkt.port} (phase={game.phase})"
 
     of pmInput:
       let sid = pkt.msg.inputSenderId
@@ -345,14 +421,17 @@ proc handlePeerPackets(game: GameState, nowSec: float) =
 proc updateHolePunching(game: GameState, nowSec: float) =
   if nowSec - game.lastPunchSent >= HolePunchInterval:
     game.lastPunchSent = nowSec
-    for status in game.peers.values:
+    for id, status in game.peers.mpairs:
       if not (status.recvHandshake and status.ackHandshake):
-        game.peerSock.sendPeerMsg(
+        let punchErr = game.peerSock.sendPeerMsg(
           status.endpoint.host,
           status.endpoint.p2pPort,
           PeerMsg(kind: pmHolePunch, punchSenderId: game.myId),
         )
-        game.peerSock.sendPeerMsg(
+        inc status.punchesSent
+        status.recordSendError(id, punchErr)
+
+        let hsErr = game.peerSock.sendPeerMsg(
           status.endpoint.host,
           status.endpoint.p2pPort,
           PeerMsg(
@@ -362,11 +441,26 @@ proc updateHolePunching(game: GameState, nowSec: float) =
             timestamp: nowSec,
           ),
         )
+        inc status.handshakesSent
+        status.recordSendError(id, hsErr)
+
+  if nowSec - game.lastHolePunchLog >= HolePunchLogInterval:
+    game.lastHolePunchLog = nowSec
+    let elapsed = nowSec - game.holePunchStartedAt
+    for id, status in game.peers:
+      let observed =
+        if status.observedHost.len > 0:
+          fmt"{status.observedHost}:{status.observedPort}"
+        else:
+          "none"
+      let ep = status.endpoint
+      echo fmt"[NAT] +{elapsed:.1f}s peer={id} target={ep.host}:{ep.p2pPort} observed={observed} sent(punch={status.punchesSent},hs={status.handshakesSent},ack={status.handshakesAckSent},err={status.sendErrors}) recv(punch={status.holePunchRecv},hs={status.handshakeRecv},ack={status.handshakeAckRecv}) state(recvHs={status.recvHandshake},ackHs={status.ackHandshake},readySent={game.readySent})"
 
   if not game.readySent and game.allPeersHandshaked() and game.serverConn != nil:
     game.readySent = true
     let avgPing = game.averagePingMs()
-    echo fmt"P2P handshakes complete (avgPing={avgPing:.1f}ms), sending csPeerReady"
+    let elapsed = nowSec - game.holePunchStartedAt
+    echo fmt"[NAT] P2P handshakes complete in {elapsed:.2f}s (avgPing={avgPing:.1f}ms), sending csPeerReady"
     game.nettyClient.sendMsg(game.serverConn, ClientServerMsg(
       kind: csPeerReady,
       avgPingMs: avgPing,

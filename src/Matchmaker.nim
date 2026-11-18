@@ -4,7 +4,7 @@
 ## waits for handshake confirmation from both players, assigns leader order,
 ## and starts the match.
 
-import std/[algorithm, os, strformat, tables]
+import std/[algorithm, os, strformat, strutils, tables]
 import pkg/[confutils, netty]
 import ./ClientServerProtocol
 
@@ -78,15 +78,20 @@ proc tryFormLobby(
 
     let lobby = Lobby()
     var endpoints: seq[PeerEndpoint]
+    var epSummaries: seq[string]
     for i, qp in batch:
       let lp = LobbyPlayer(id: i, conn: qp.conn, p2pPort: qp.p2pPort)
       lobby.players.add(lp)
       connToLobby[qp.conn.id] = lobby
-      endpoints.add(PeerEndpoint(
+      let ep = PeerEndpoint(
         id: lp.id,
         host: qp.conn.address.host,
         p2pPort: qp.p2pPort,
-      ))
+      )
+      endpoints.add(ep)
+      epSummaries.add(
+        fmt"p{ep.id}={ep.host}:{ep.p2pPort} (netty={qp.conn.address}, connId={qp.conn.id})"
+      )
 
     for lp in lobby.players:
       server.sendMsg(lp.conn, ClientServerMsg(
@@ -97,7 +102,8 @@ proc tryFormLobby(
       ))
       server.sendMsg(lp.conn, ClientServerMsg(kind: csStartHolePunch))
 
-    echo fmt"Formed lobby with {LobbySize} players, sent csMatchFound + csStartHolePunch"
+    let joined = epSummaries.join(", ")
+    echo fmt"[MM] Formed lobby ({LobbySize} players): {joined}; sent csMatchFound + csStartHolePunch"
 
 proc main() =
   let cfg = MatchmakerConfig.load(copyrightBanner = AppDesc)
@@ -105,7 +111,7 @@ proc main() =
   var queue: seq[QueuedPlayer]
   var connToLobby: Table[uint32, Lobby]
 
-  echo fmt"Matchmaker listening on {cfg.host}:{cfg.port} (lobby size: {LobbySize})"
+  echo fmt"[MM] Matchmaker listening on {cfg.host}:{cfg.port} (lobby size: {LobbySize})"
 
   while true:
     server.tick()
@@ -114,25 +120,26 @@ proc main() =
       let wasQueued = queue.removeFromQueue(dead)
       let wasInLobby = dead.id in connToLobby
       connToLobby.del(dead.id)
-      echo fmt"Player disconnected: {dead.address} (id={dead.id}, wasQueued={wasQueued}, wasInLobby={wasInLobby})"
+      echo fmt"[MM] Player disconnected: {dead.address} (connId={dead.id}, wasQueued={wasQueued}, wasInLobby={wasInLobby})"
 
     for rawMsg in server.messages:
       let msg =
         try:
           decodeClientServerMsg(rawMsg.data)
-        except CatchableError:
+        except CatchableError as e:
+          echo fmt"[MM] Failed to decode msg from {rawMsg.conn.address}: {e.msg}"
           continue
 
       case msg.kind
       of csFindGame:
         discard queue.removeFromQueue(rawMsg.conn)
         queue.add(QueuedPlayer(conn: rawMsg.conn, p2pPort: msg.p2pPort))
-        echo fmt"Player queued from {rawMsg.conn.address} (p2pPort={msg.p2pPort}, queue={queue.len}/{LobbySize})"
+        echo fmt"[MM] Player queued connId={rawMsg.conn.id} addr={rawMsg.conn.address} p2pPort={msg.p2pPort} (queue={queue.len}/{LobbySize})"
         tryFormLobby(server, queue, connToLobby)
 
       of csLeaveQueue:
         if queue.removeFromQueue(rawMsg.conn):
-          echo fmt"Player left queue: {rawMsg.conn.address} (queue={queue.len}/{LobbySize})"
+          echo fmt"[MM] Player left queue: {rawMsg.conn.address} (queue={queue.len}/{LobbySize})"
 
       of csKeepAlive:
         server.sendMsg(rawMsg.conn, ClientServerMsg(kind: csKeepAlive))
@@ -140,10 +147,16 @@ proc main() =
       of csPeerReady:
         if rawMsg.conn.id in connToLobby:
           let lobby = connToLobby[rawMsg.conn.id]
+          var senderId = -1
+          var readyCount = 0
           for lp in lobby.players.mitems:
             if lp.conn.id == rawMsg.conn.id:
               lp.ready = true
               lp.avgPingMs = msg.avgPingMs
+              senderId = lp.id
+            if lp.ready:
+              inc readyCount
+          echo fmt"[MM] Player {senderId} ({rawMsg.conn.address}) ready (avgPing={msg.avgPingMs:.1f}ms, {readyCount}/{lobby.players.len})"
           if lobby.allReady():
             let order = computeLeaderOrder(lobby.players)
             let leaderId = order[0]
@@ -154,7 +167,9 @@ proc main() =
                 leaderOrder: order,
               ))
               connToLobby.del(lp.conn.id)
-            echo fmt"Started match (leaderId={leaderId}, order={order})"
+            echo fmt"[MM] Started match (leaderId={leaderId}, order={order})"
+        else:
+          echo fmt"[MM] Ignoring csPeerReady from unknown/expired connId={rawMsg.conn.id} ({rawMsg.conn.address})"
 
       of csMatchFound, csStartHolePunch, csStartGame:
         discard
