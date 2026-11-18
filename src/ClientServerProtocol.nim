@@ -11,6 +11,7 @@ type
   ClientServerMsgKind* = enum ## Minimal client-server matchmaking messages.
     csFindGame
     csLeaveQueue
+    csKeepAlive
     csMatchFound
     csStartHolePunch
     csPeerReady
@@ -20,7 +21,7 @@ type
     case kind*: ClientServerMsgKind
     of csFindGame:
       p2pPort*: int
-    of csLeaveQueue:
+    of csLeaveQueue, csKeepAlive:
       discard
     of csMatchFound:
       yourId*: int
@@ -39,7 +40,7 @@ proc encode*(msg: ClientServerMsg): string =
   toFlatty(msg)
 
 proc decodeClientServerMsg*(data: string): ClientServerMsg =
-  ## Deserializes bytes into a `ClientServerMsg`.
+  ## Deserializes bytes into a `ClientServerMsg` (`cs*`).
   fromFlatty(data, ClientServerMsg)
 
 proc sendMsg*(reactor: Reactor, conn: Connection, msg: ClientServerMsg) =

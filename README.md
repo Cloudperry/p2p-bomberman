@@ -7,6 +7,7 @@ Minimalistic base for a grid-based P2P Bomberman-style game using:
 - [treeform/netty](https://github.com/treeform/netty) for client-server matchmaking communication
 - Raw UDP (`std/net`) for peer-to-peer hole punching, handshaking, and gameplay state sync
 - `Input.nim` (adapted from `nim-fps-game`) for grid-based player movement
+- [status-im/nim-confutils](https://github.com/status-im/nim-confutils) for CLI argument parsing
 
 ## Layout
 
@@ -25,10 +26,18 @@ Minimalistic base for a grid-based P2P Bomberman-style game using:
 nimble build
 ```
 
-Run the matchmaker in one terminal and two game clients in separate terminals:
+Run the matchmaker in one terminal (listens on `0.0.0.0:1999` by default):
 
 ```sh
 ./bin/matchmaker
-./bin/distributed-systems
-./bin/distributed-systems
+# or customize bind interface / port:
+./bin/matchmaker --host=0.0.0.0 --port=1999
 ```
+
+Run two game clients (connects to `127.0.0.1:1999` by default, or specify `--host` / `--port` / `--p2pPort`):
+
+```sh
+./bin/distributed-systems --host=192.168.1.10 --port=1999
+```
+
+Use `--help` on either binary to see all CLI options.

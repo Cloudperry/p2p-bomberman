@@ -2,19 +2,24 @@
 ## hole punching/sync (`PeerProtocol`), grid movement (`Input`), and Raylib
 ## rendering (`naylib` + `vmath`).
 
-import std/[parseopt, strformat, strutils, tables, times]
+import std/[strformat, tables, times]
 import pkg/raylib except Vec2, Vec3, Vec4, Ivec2, Ivec3, Ivec4
-import pkg/[netty, vmath]
+import pkg/[confutils, netty, vmath]
 import ./[ClientServerProtocol, PeerProtocol, Input, RaylibConverters]
 
 const
   WindowWidth = 960
   WindowHeight = 760
   WindowTitle = "P2P Bomberman Base"
+  DefaultServerHost = "127.0.0.1"
+  DefaultServerPort = 1999
+  DefaultP2pPort = 0
 
   GridCols = 13
   GridRows = 11
   TickInterval = 0.08
+  KeepAliveInterval = 2.0
+  ReconnectInterval = 2.0
   HolePunchInterval = 0.10
   InputResendInterval = 0.05
   TickFallbackTimeout = 0.50
@@ -27,6 +32,26 @@ const
   ]
 
 type
+  GameConfig = object
+    host* {.
+      abbr: "H",
+      name: "host",
+      defaultValue: DefaultServerHost,
+      desc: "Matchmaker server IP or hostname to connect to"
+    .}: string
+    port* {.
+      abbr: "p",
+      name: "port",
+      defaultValue: DefaultServerPort,
+      desc: "Matchmaker server port"
+    .}: int
+    p2pPort* {.
+      abbr: "P",
+      name: "p2pPort",
+      defaultValue: DefaultP2pPort,
+      desc: "Local UDP port for P2P gameplay (0 = system chosen)"
+    .}: int
+
   GamePhase = enum
     gpSearching
     gpHolePunching
@@ -58,6 +83,9 @@ type
     nettyClient: Reactor
     serverConn: Connection
     readySent: bool
+    searchingSince: float
+    lastKeepAliveSent: float
+    lastConnectAttempt: float
 
     # P2P raw UDP (PeerProtocol)
     peerSock: PeerSocket
@@ -125,35 +153,29 @@ proc makeActions(game: GameState): Actions[ActionNames] =
     ),
   }.toTable
 
-proc parseArgs(): tuple[host: string, port: int, p2pPort: int] =
-  result = ("127.0.0.1", 1999, 0)
-  for kind, key, val in getopt():
-    if kind in {cmdLongOption, cmdShortOption}:
-      case key.toLowerAscii()
-      of "host":
-        result.host = val
-      of "port":
-        result.port = parseInt(val)
-      of "p2pport":
-        result.p2pPort = parseInt(val)
-      else:
-        discard
+proc connectAndQueue(game: GameState, nowSec: float) =
+  game.lastConnectAttempt = nowSec
+  game.lastKeepAliveSent = nowSec
+  game.serverConn = game.nettyClient.connect(game.serverHost, game.serverPort)
+  game.nettyClient.sendMsg(game.serverConn, ClientServerMsg(
+    kind: csFindGame,
+    p2pPort: game.peerSock.boundPort,
+  ))
 
 proc initGame(host: string, port: int, p2pPort: int): GameState =
+  let nowSec = epochTime()
   result = GameState(
     phase: gpSearching,
     serverHost: host,
     serverPort: port,
+    searchingSince: nowSec,
     peerSock: initPeerSocket(port = p2pPort),
     nettyClient: newReactor(),
   )
   result.actions = makeActions(result)
   result.inputSystem = initInputSystem[ActionNames](result.actions)
-  result.serverConn = result.nettyClient.connect(host, port)
-  result.nettyClient.sendMsg(result.serverConn, ClientServerMsg(
-    kind: csFindGame,
-    p2pPort: result.peerSock.boundPort,
-  ))
+  result.connectAndQueue(nowSec)
+  echo fmt"Queued at matchmaker {host}:{port} (local UDP :{result.peerSock.boundPort})"
 
 proc toSyncStates(players: seq[Player]): seq[PlayerSyncState] =
   for p in players:
@@ -199,10 +221,25 @@ proc broadcastToPeers(game: GameState, msg: PeerMsg) =
   for status in game.peers.values:
     game.peerSock.sendPeerMsg(status.endpoint.host, status.endpoint.p2pPort, msg)
 
-proc updateMatchmaking(game: GameState) =
+proc updateMatchmaking(game: GameState, nowSec: float) =
   if game.serverConn == nil:
+    if game.phase == gpSearching and nowSec - game.lastConnectAttempt >= ReconnectInterval:
+      echo fmt"Reconnecting to matchmaker {game.serverHost}:{game.serverPort}..."
+      game.connectAndQueue(nowSec)
     return
+
   game.nettyClient.tick()
+
+  for dead in game.nettyClient.deadConnections:
+    if game.serverConn != nil and dead.id == game.serverConn.id:
+      echo "Lost connection to matchmaker; retrying..."
+      game.serverConn = nil
+      if game.phase == gpHolePunching:
+        game.phase = gpSearching
+        game.readySent = false
+        game.peers.clear()
+      return
+
   for rawMsg in game.nettyClient.messages:
     let msg =
       try:
@@ -211,17 +248,26 @@ proc updateMatchmaking(game: GameState) =
         continue
 
     case msg.kind
+    of csKeepAlive:
+      discard
+
     of csMatchFound:
       game.myId = msg.yourId
       game.leaderId = msg.leaderId
       game.peers.clear()
       for ep in msg.peers:
         if ep.id != game.myId:
-          game.peers[ep.id] = PeerStatus(endpoint: ep, lastHeard: epochTime())
+          var fixedEp = ep
+          if fixedEp.host in ["127.0.0.1", "::1"] and
+              game.serverHost notin ["127.0.0.1", "localhost", "::1", "0.0.0.0"]:
+            fixedEp.host = game.serverHost
+          game.peers[fixedEp.id] = PeerStatus(endpoint: fixedEp, lastHeard: nowSec)
+      echo fmt"Match found: myId={game.myId}, peers={game.peers.len}"
 
     of csStartHolePunch:
       game.phase = gpHolePunching
       game.lastPunchSent = 0.0
+      echo fmt"Starting P2P hole punching (player {game.myId})"
 
     of csStartGame:
       game.leaderId = msg.startLeaderId
@@ -231,11 +277,17 @@ proc updateMatchmaking(game: GameState) =
       game.tickAccum = 0.0
       game.sentLocalTick = false
       game.phase = gpPlaying
+      echo fmt"Match started! player={game.myId}, leader={game.leaderId}, order={game.leaderOrder}"
       game.nettyClient.disconnect(game.serverConn)
       game.serverConn = nil
+      return
 
     of csFindGame, csLeaveQueue, csPeerReady:
       discard
+
+  if game.serverConn != nil and nowSec - game.lastKeepAliveSent >= KeepAliveInterval:
+    game.lastKeepAliveSent = nowSec
+    game.nettyClient.sendMsg(game.serverConn, ClientServerMsg(kind: csKeepAlive))
 
 proc handlePeerPackets(game: GameState, nowSec: float) =
   for pkt in game.peerSock.pollPeerPackets():
@@ -313,9 +365,11 @@ proc updateHolePunching(game: GameState, nowSec: float) =
 
   if not game.readySent and game.allPeersHandshaked() and game.serverConn != nil:
     game.readySent = true
+    let avgPing = game.averagePingMs()
+    echo fmt"P2P handshakes complete (avgPing={avgPing:.1f}ms), sending csPeerReady"
     game.nettyClient.sendMsg(game.serverConn, ClientServerMsg(
       kind: csPeerReady,
-      avgPingMs: game.averagePingMs(),
+      avgPingMs: avgPing,
     ))
 
 proc allInputsReadyForCurrentTick(game: GameState): bool =
@@ -396,10 +450,10 @@ proc update(game: GameState, dt: float) =
   game.handlePeerPackets(nowSec)
   case game.phase
   of gpSearching:
-    game.updateMatchmaking()
+    game.updateMatchmaking(nowSec)
   of gpHolePunching:
     game.updateHolePunching(nowSec)
-    game.updateMatchmaking()
+    game.updateMatchmaking(nowSec)
   of gpPlaying:
     game.updatePlaying(dt, nowSec)
 
@@ -449,7 +503,9 @@ proc draw(game: GameState) =
 
   case game.phase
   of gpSearching:
-    let msg = fmt"Searching for match at {game.serverHost}:{game.serverPort} (local UDP :{game.peerSock.boundPort})..."
+    let elapsed = int(epochTime() - game.searchingSince)
+    let status = if game.serverConn == nil: "Reconnecting to" else: "Searching for match at"
+    let msg = fmt"{status} {game.serverHost}:{game.serverPort} (local UDP :{game.peerSock.boundPort}, {elapsed}s)..."
     drawText(msg, 40, winH div 2 - 12, 22, RayWhite)
   of gpHolePunching:
     let msg = fmt"Player {game.myId}: NAT hole punching & P2P handshake ({game.peers.len} peer)..."
@@ -458,7 +514,7 @@ proc draw(game: GameState) =
     game.drawPlaying(winW, winH)
 
 proc main() =
-  let cfg = parseArgs()
+  let cfg = GameConfig.load(copyrightBanner = WindowTitle)
   setConfigFlags(flags(Msaa4xHint, WindowResizable))
   initWindow(WindowWidth, WindowHeight, WindowTitle)
   defer:

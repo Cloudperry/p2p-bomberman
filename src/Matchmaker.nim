@@ -4,16 +4,31 @@
 ## waits for handshake confirmation from both players, assigns leader order,
 ## and starts the match.
 
-import std/[algorithm, os, parseopt, strformat, strutils, tables]
-import pkg/netty
+import std/[algorithm, os, strformat, tables]
+import pkg/[confutils, netty]
 import ./ClientServerProtocol
 
 const
-  DefaultBindHost = "127.0.0.1"
+  AppDesc = "P2P Bomberman Matchmaker Server"
+  DefaultBindHost = "0.0.0.0"
   DefaultBindPort = 1999
   LobbySize = 2
 
 type
+  MatchmakerConfig = object
+    host* {.
+      abbr: "H",
+      name: "host",
+      defaultValue: DefaultBindHost,
+      desc: "Interface address to bind the matchmaker server on"
+    .}: string
+    port* {.
+      abbr: "p",
+      name: "port",
+      defaultValue: DefaultBindPort,
+      desc: "Port to listen on for matchmaking"
+    .}: int
+
   QueuedPlayer = object
     conn: Connection
     p2pPort: int
@@ -28,23 +43,12 @@ type
   Lobby = ref object
     players: seq[LobbyPlayer]
 
-proc parseArgs(): tuple[host: string, port: int] =
-  result = (DefaultBindHost, DefaultBindPort)
-  for kind, key, val in getopt():
-    if kind in {cmdLongOption, cmdShortOption}:
-      case key.toLowerAscii()
-      of "host":
-        result.host = val
-      of "port":
-        result.port = parseInt(val)
-      else:
-        discard
-
-proc removeFromQueue(queue: var seq[QueuedPlayer], conn: Connection) =
+proc removeFromQueue(queue: var seq[QueuedPlayer], conn: Connection): bool =
   var i = 0
   while i < queue.len:
     if queue[i].conn.id == conn.id:
       queue.delete(i)
+      result = true
     else:
       inc i
 
@@ -96,19 +100,21 @@ proc tryFormLobby(
     echo fmt"Formed lobby with {LobbySize} players, sent csMatchFound + csStartHolePunch"
 
 proc main() =
-  let cfg = parseArgs()
+  let cfg = MatchmakerConfig.load(copyrightBanner = AppDesc)
   var server = newReactor(cfg.host, cfg.port)
   var queue: seq[QueuedPlayer]
   var connToLobby: Table[uint32, Lobby]
 
-  echo fmt"Matchmaker listening on {cfg.host}:{cfg.port}"
+  echo fmt"Matchmaker listening on {cfg.host}:{cfg.port} (lobby size: {LobbySize})"
 
   while true:
     server.tick()
 
     for dead in server.deadConnections:
-      queue.removeFromQueue(dead)
+      let wasQueued = queue.removeFromQueue(dead)
+      let wasInLobby = dead.id in connToLobby
       connToLobby.del(dead.id)
+      echo fmt"Player disconnected: {dead.address} (id={dead.id}, wasQueued={wasQueued}, wasInLobby={wasInLobby})"
 
     for rawMsg in server.messages:
       let msg =
@@ -119,13 +125,17 @@ proc main() =
 
       case msg.kind
       of csFindGame:
-        queue.removeFromQueue(rawMsg.conn)
+        discard queue.removeFromQueue(rawMsg.conn)
         queue.add(QueuedPlayer(conn: rawMsg.conn, p2pPort: msg.p2pPort))
-        echo fmt"Player queued from {rawMsg.conn.address} (p2pPort={msg.p2pPort})"
+        echo fmt"Player queued from {rawMsg.conn.address} (p2pPort={msg.p2pPort}, queue={queue.len}/{LobbySize})"
         tryFormLobby(server, queue, connToLobby)
 
       of csLeaveQueue:
-        queue.removeFromQueue(rawMsg.conn)
+        if queue.removeFromQueue(rawMsg.conn):
+          echo fmt"Player left queue: {rawMsg.conn.address} (queue={queue.len}/{LobbySize})"
+
+      of csKeepAlive:
+        server.sendMsg(rawMsg.conn, ClientServerMsg(kind: csKeepAlive))
 
       of csPeerReady:
         if rawMsg.conn.id in connToLobby:
