@@ -12,6 +12,8 @@ type
     csFindGame
     csLeaveQueue
     csKeepAlive
+    csRegisterP2p
+    csProbeAck
     csMatchFound
     csStartHolePunch
     csPeerReady
@@ -21,8 +23,15 @@ type
     case kind*: ClientServerMsgKind
     of csFindGame:
       p2pPort*: int
+      probeToken*: uint64
     of csLeaveQueue, csKeepAlive:
       discard
+    of csRegisterP2p:
+      regToken*: uint64
+      localP2pPort*: int
+    of csProbeAck:
+      externalHost*: string
+      externalPort*: int
     of csMatchFound:
       yourId*: int
       leaderId*: int

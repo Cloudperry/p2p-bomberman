@@ -1,10 +1,11 @@
 ## Minimal matchmaking server using `treeform/netty`.
 ##
-## Pairs 2 queued players, exchanges peer UDP endpoints for NAT hole punching,
-## waits for handshake confirmation from both players, assigns leader order,
-## and starts the match.
+## Pairs 2 queued players, observes each player's NAT-mapped P2P UDP endpoint
+## via `csRegisterP2p`, exchanges endpoints for NAT hole punching, waits for
+## handshake confirmation from both players, assigns leader order, and starts
+## the match.
 
-import std/[algorithm, os, strformat, tables]
+import std/[algorithm, os, sets, strformat, strutils, tables, times]
 import pkg/[confutils, netty]
 import ./ClientServerProtocol
 
@@ -13,6 +14,8 @@ const
   DefaultBindHost = "0.0.0.0"
   DefaultBindPort = 1999
   LobbySize = 2
+  ProbeWaitTimeout = 1.5
+  PendingProbeTtl = 30.0
 
 type
   MatchmakerConfig = object
@@ -31,7 +34,17 @@ type
 
   QueuedPlayer = object
     conn: Connection
+    p2pHost: string
     p2pPort: int
+    localP2pPort: int
+    probeToken: uint64
+    probeReceived: bool
+    queuedAt: float
+
+  PendingProbe = object
+    host: string
+    port: int
+    seenAt: float
 
   LobbyPlayer = object
     id: int
@@ -58,6 +71,12 @@ proc allReady(lobby: Lobby): bool =
       return false
   true
 
+proc batchProbesReady(batch: openArray[QueuedPlayer], nowSec: float): bool =
+  for qp in batch:
+    if not qp.probeReceived and (nowSec - qp.queuedAt < ProbeWaitTimeout):
+      return false
+  true
+
 proc computeLeaderOrder(players: seq[LobbyPlayer]): seq[int] =
   var sortedPlayers = players
   sortedPlayers.sort do (a, b: LobbyPlayer) -> int:
@@ -67,26 +86,43 @@ proc computeLeaderOrder(players: seq[LobbyPlayer]): seq[int] =
   for p in sortedPlayers:
     result.add(p.id)
 
+proc prunePendingProbes(pendingProbes: var Table[uint64, PendingProbe], nowSec: float) =
+  var expired: seq[uint64]
+  for token, probe in pendingProbes:
+    if nowSec - probe.seenAt >= PendingProbeTtl:
+      expired.add(token)
+  for token in expired:
+    pendingProbes.del(token)
+
 proc tryFormLobby(
     server: Reactor,
     queue: var seq[QueuedPlayer],
     connToLobby: var Table[uint32, Lobby],
+    nowSec: float,
 ) =
   while queue.len >= LobbySize:
+    if not batchProbesReady(queue[0 ..< LobbySize], nowSec):
+      break
+
     let batch = queue[0 ..< LobbySize]
     queue = queue[LobbySize .. ^1]
 
     let lobby = Lobby()
     var endpoints: seq[PeerEndpoint]
+    var epSummaries: seq[string]
     for i, qp in batch:
       let lp = LobbyPlayer(id: i, conn: qp.conn, p2pPort: qp.p2pPort)
       lobby.players.add(lp)
       connToLobby[qp.conn.id] = lobby
-      endpoints.add(PeerEndpoint(
+      let ep = PeerEndpoint(
         id: lp.id,
-        host: qp.conn.address.host,
+        host: qp.p2pHost,
         p2pPort: qp.p2pPort,
-      ))
+      )
+      endpoints.add(ep)
+      epSummaries.add(
+        fmt"p{ep.id}={ep.host}:{ep.p2pPort} (local={qp.localP2pPort}, probed={qp.probeReceived}, netty={qp.conn.address})"
+      )
 
     for lp in lobby.players:
       server.sendMsg(lp.conn, ClientServerMsg(
@@ -97,42 +133,99 @@ proc tryFormLobby(
       ))
       server.sendMsg(lp.conn, ClientServerMsg(kind: csStartHolePunch))
 
-    echo fmt"Formed lobby with {LobbySize} players, sent csMatchFound + csStartHolePunch"
+    let joined = epSummaries.join(", ")
+    echo fmt"[MM] Formed lobby ({LobbySize} players): {joined}; sent csMatchFound + csStartHolePunch"
 
 proc main() =
   let cfg = MatchmakerConfig.load(copyrightBanner = AppDesc)
   var server = newReactor(cfg.host, cfg.port)
   var queue: seq[QueuedPlayer]
   var connToLobby: Table[uint32, Lobby]
+  var pendingProbes: Table[uint64, PendingProbe]
+  var probeConnIds: HashSet[uint32]
 
-  echo fmt"Matchmaker listening on {cfg.host}:{cfg.port} (lobby size: {LobbySize})"
+  echo fmt"[MM] Matchmaker listening on {cfg.host}:{cfg.port} (lobby size: {LobbySize})"
 
   while true:
     server.tick()
+    let nowSec = epochTime()
 
     for dead in server.deadConnections:
-      let wasQueued = queue.removeFromQueue(dead)
-      let wasInLobby = dead.id in connToLobby
-      connToLobby.del(dead.id)
-      echo fmt"Player disconnected: {dead.address} (id={dead.id}, wasQueued={wasQueued}, wasInLobby={wasInLobby})"
+      if dead.id in probeConnIds:
+        probeConnIds.excl(dead.id)
+      else:
+        let wasQueued = queue.removeFromQueue(dead)
+        let wasInLobby = dead.id in connToLobby
+        connToLobby.del(dead.id)
+        echo fmt"[MM] Player disconnected: {dead.address} (connId={dead.id}, wasQueued={wasQueued}, wasInLobby={wasInLobby})"
 
     for rawMsg in server.messages:
       let msg =
         try:
           decodeClientServerMsg(rawMsg.data)
-        except CatchableError:
+        except CatchableError as e:
+          echo fmt"[MM] Failed to decode msg from {rawMsg.conn.address}: {e.msg}"
           continue
 
       case msg.kind
       of csFindGame:
         discard queue.removeFromQueue(rawMsg.conn)
-        queue.add(QueuedPlayer(conn: rawMsg.conn, p2pPort: msg.p2pPort))
-        echo fmt"Player queued from {rawMsg.conn.address} (p2pPort={msg.p2pPort}, queue={queue.len}/{LobbySize})"
-        tryFormLobby(server, queue, connToLobby)
+        var qp = QueuedPlayer(
+          conn: rawMsg.conn,
+          p2pHost: rawMsg.conn.address.host,
+          p2pPort: msg.p2pPort,
+          localP2pPort: msg.p2pPort,
+          probeToken: msg.probeToken,
+          probeReceived: false,
+          queuedAt: nowSec,
+        )
+        if msg.probeToken != 0'u64 and msg.probeToken in pendingProbes:
+          let probe = pendingProbes[msg.probeToken]
+          pendingProbes.del(msg.probeToken)
+          qp.p2pHost = probe.host
+          qp.p2pPort = probe.port
+          qp.probeReceived = true
+          server.sendMsg(qp.conn, ClientServerMsg(
+            kind: csProbeAck,
+            externalHost: qp.p2pHost,
+            externalPort: qp.p2pPort,
+          ))
+        queue.add(qp)
+        echo fmt"[MM] Player queued connId={rawMsg.conn.id} netty={rawMsg.conn.address} p2p={qp.p2pHost}:{qp.p2pPort} (local={qp.localP2pPort}, probed={qp.probeReceived}, queue={queue.len}/{LobbySize})"
+
+      of csRegisterP2p:
+        let extHost = rawMsg.conn.address.host
+        let extPort = rawMsg.conn.address.port.int
+        probeConnIds.incl(rawMsg.conn.id)
+        server.disconnect(rawMsg.conn)
+
+        var matched = false
+        for qp in queue.mitems:
+          if msg.regToken != 0'u64 and qp.probeToken == msg.regToken:
+            matched = true
+            let changed = not qp.probeReceived or qp.p2pHost != extHost or qp.p2pPort != extPort
+            qp.p2pHost = extHost
+            qp.p2pPort = extPort
+            qp.probeReceived = true
+            server.sendMsg(qp.conn, ClientServerMsg(
+              kind: csProbeAck,
+              externalHost: extHost,
+              externalPort: extPort,
+            ))
+            if changed:
+              echo fmt"[MM] Registered P2P endpoint for connId={qp.conn.id}: {extHost}:{extPort} (local={qp.localP2pPort})"
+            break
+
+        if not matched and msg.regToken != 0'u64:
+          pendingProbes[msg.regToken] = PendingProbe(
+            host: extHost,
+            port: extPort,
+            seenAt: nowSec,
+          )
 
       of csLeaveQueue:
         if queue.removeFromQueue(rawMsg.conn):
-          echo fmt"Player left queue: {rawMsg.conn.address} (queue={queue.len}/{LobbySize})"
+          echo fmt"[MM] Player left queue: {rawMsg.conn.address} (queue={queue.len}/{LobbySize})"
 
       of csKeepAlive:
         server.sendMsg(rawMsg.conn, ClientServerMsg(kind: csKeepAlive))
@@ -140,10 +233,16 @@ proc main() =
       of csPeerReady:
         if rawMsg.conn.id in connToLobby:
           let lobby = connToLobby[rawMsg.conn.id]
+          var senderId = -1
+          var readyCount = 0
           for lp in lobby.players.mitems:
             if lp.conn.id == rawMsg.conn.id:
               lp.ready = true
               lp.avgPingMs = msg.avgPingMs
+              senderId = lp.id
+            if lp.ready:
+              inc readyCount
+          echo fmt"[MM] Player {senderId} ({rawMsg.conn.address}) ready (avgPing={msg.avgPingMs:.1f}ms, {readyCount}/{lobby.players.len})"
           if lobby.allReady():
             let order = computeLeaderOrder(lobby.players)
             let leaderId = order[0]
@@ -154,10 +253,17 @@ proc main() =
                 leaderOrder: order,
               ))
               connToLobby.del(lp.conn.id)
-            echo fmt"Started match (leaderId={leaderId}, order={order})"
+            echo fmt"[MM] Started match (leaderId={leaderId}, order={order})"
+        else:
+          echo fmt"[MM] Ignoring csPeerReady from unknown/expired connId={rawMsg.conn.id} ({rawMsg.conn.address})"
 
-      of csMatchFound, csStartHolePunch, csStartGame:
+      of csProbeAck, csMatchFound, csStartHolePunch, csStartGame:
         discard
+
+    if queue.len >= LobbySize:
+      tryFormLobby(server, queue, connToLobby, nowSec)
+    if pendingProbes.len > 0:
+      prunePendingProbes(pendingProbes, nowSec)
 
     sleep(10)
 
