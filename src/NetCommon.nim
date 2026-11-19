@@ -2,9 +2,14 @@
 ## send/poll helpers used by both `MatchmakerProtocol` and `PeerProtocol`.
 
 import std/[nativesockets, net, strformat]
-import pkg/flatty
+import pkg/[chronicles, flatty]
 
-export Socket, close
+export Socket, close, FlattyError
+
+logScope:
+  topics = "net"
+
+var flattyGuardInitialized {.threadvar.}: bool
 
 type
   EndpointAddr* = object ## Host and UDP port endpoint.
@@ -46,6 +51,33 @@ proc candidateAddrs*(peer: PeerEndpoint): seq[EndpointAddr] =
   if peer.localAddr.isValid() and peer.localAddr != peer.publicAddr:
     result.add(peer.localAddr)
 
+proc decodeFlattyExact*[T](data: string, _: typedesc[T]): T =
+  ## Deserializes `T` from `data`, ensuring the entire buffer is consumed.
+  ## Raises `FlattyError` on invalid counts/discriminators or trailing bytes,
+  ## and `IndexDefect` if the buffer is truncated mid-field.
+  if not flattyGuardInitialized:
+    discard fromFlatty("\0", uint8)
+    flattyGuardInitialized = true
+  var i = 0
+  data.fromFlatty(i, result)
+  if i != data.len:
+    raise newException(
+      FlattyError,
+      fmt"flatty: trailing bytes after {$T} ({data.len - i} extra bytes)",
+    )
+
+proc logInvalidUdpPacket(
+  msgType: string,
+  sender: EndpointAddr,
+  bytes: int,
+  err: string,
+  truncated: bool,
+) =
+  if truncated:
+    error "Rejected truncated/malformed UDP packet", msgType, sender, bytes, err
+  else:
+    error "Rejected invalid UDP packet", msgType, sender, bytes, err
+
 proc newNonBlockingUdpSocket*(host = "0.0.0.0", port = 0): Socket =
   ## Opens and binds a non-blocking IPv4 UDP socket. Uses an ephemeral port if `port == 0`.
   result = newSocket(
@@ -70,6 +102,7 @@ proc sendUdpPacket*[M](sock: Socket, target: EndpointAddr, msg: M) =
 
 proc pollUdpPackets*[M](sock: Socket, maxPacketBytes: int): seq[ReceivedUdpPacket[M]] =
   ## Drains all queued UDP datagrams from `sock` and deserializes each as `M`.
+  ## Invalid or malformed datagrams are logged and rejected.
   var
     buf = newStringOfCap(maxPacketBytes)
     srcHost = ""
@@ -79,12 +112,15 @@ proc pollUdpPackets*[M](sock: Socket, maxPacketBytes: int): seq[ReceivedUdpPacke
       let n = sock.recvFrom(buf, maxPacketBytes, srcHost, srcPort)
       if n <= 0:
         break
+      let sender = EndpointAddr(host: srcHost, port: srcPort.int)
       try:
         result.add(ReceivedUdpPacket[M](
-          sender: EndpointAddr(host: srcHost, port: srcPort.int),
-          msg: fromFlatty(buf, M),
+          sender: sender,
+          msg: decodeFlattyExact(buf, M),
         ))
-      except CatchableError, Defect:
-        discard
+      except CatchableError as e:
+        logInvalidUdpPacket($M, sender, buf.len, e.msg, truncated = false)
+      except Defect as d:
+        logInvalidUdpPacket($M, sender, buf.len, d.msg, truncated = true)
     except OSError:
       break

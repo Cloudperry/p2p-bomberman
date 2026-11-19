@@ -1,15 +1,18 @@
 ## Matchmaker protocol: length-prefixed TCP control channel (`std/net`) and
 ## raw UDP NAT endpoint discovery using Nim 2.4 sum types.
 
-import std/[nativesockets, net, oserrors]
+import std/[nativesockets, net, oserrors, strformat]
 when defined(windows):
   import std/winlean
 else:
   import std/posix
-import pkg/[flatty, flatty/binny]
+import pkg/[chronicles, flatty, flatty/binny]
 import ./NetCommon
 
 export NetCommon
+
+logScope:
+  topics = "mm"
 
 const
   MaxTcpFrameBytes* = 65_536
@@ -61,8 +64,8 @@ proc encode*(msg: MatchmakerMsg): string =
   result.add(payload)
 
 proc decodeMatchmakerMsg*(payload: string): MatchmakerMsg =
-  ## Deserializes an unframed `MatchmakerMsg` payload.
-  fromFlatty(payload, MatchmakerMsg)
+  ## Deserializes an unframed `MatchmakerMsg` payload, rejecting trailing bytes.
+  decodeFlattyExact(payload, MatchmakerMsg)
 
 proc isWouldBlock(err: OSErrorCode): bool =
   when defined(windows):
@@ -151,6 +154,11 @@ proc sendMsg*(conn: TcpMatchConn, msg: MatchmakerMsg): bool {.discardable.} =
     except OSError:
       let err = osLastError()
       if isWouldBlock(err):
+        # Note: Partial writes are not buffered in a TX queue. With the current
+        # matchmaker messages (< 1 KB total over a connection's lifetime vs
+        # 16-128 KB OS send buffers), this is not hit in practice. If `TcpMatchConn`
+        # is later reused for large or high-throughput traffic, buffer the unsent
+        # tail (or close `conn` on partial write) to avoid corrupting TCP framing.
         break
       conn.close()
       return false
@@ -158,6 +166,7 @@ proc sendMsg*(conn: TcpMatchConn, msg: MatchmakerMsg): bool {.discardable.} =
 
 proc pollMsgs*(conn: TcpMatchConn): seq[MatchmakerMsg] =
   ## Reads available bytes from `conn` and returns all complete `MatchmakerMsg` frames.
+  ## Invalid or malformed frames are logged and rejected.
   if conn == nil or conn.closed or conn.socket == nil:
     return
   var chunk = newString(4096)
@@ -180,6 +189,8 @@ proc pollMsgs*(conn: TcpMatchConn): seq[MatchmakerMsg] =
   while conn.rxBuf.len - offset >= 4:
     let frameLen = conn.rxBuf.readUint32(offset).int
     if frameLen <= 0 or frameLen > MaxTcpFrameBytes:
+      error "Closing TCP connection due to invalid frame length",
+        connId = conn.id, remote = fmt"{conn.remoteHost}:{conn.remotePort}", frameLen
       conn.close()
       return
     if conn.rxBuf.len - offset < 4 + frameLen:
@@ -188,8 +199,14 @@ proc pollMsgs*(conn: TcpMatchConn): seq[MatchmakerMsg] =
     offset += 4 + frameLen
     try:
       result.add(decodeMatchmakerMsg(payload))
-    except CatchableError, Defect:
-      discard
+    except CatchableError as e:
+      error "Rejected invalid TCP MatchmakerMsg",
+        connId = conn.id, remote = fmt"{conn.remoteHost}:{conn.remotePort}",
+        bytes = payload.len, err = e.msg
+    except Defect as d:
+      error "Rejected truncated/malformed TCP MatchmakerMsg",
+        connId = conn.id, remote = fmt"{conn.remoteHost}:{conn.remotePort}",
+        bytes = payload.len, err = d.msg
 
   if offset > 0:
     conn.rxBuf = conn.rxBuf[offset .. ^1]

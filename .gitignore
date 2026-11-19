@@ -21,3 +21,5 @@ nimble.paths
 
 # Editor-generated root skills directory (Zed)
 /skills/
+nimble.develop
+nimbledeps
