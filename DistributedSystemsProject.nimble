@@ -1,7 +1,7 @@
 # Package
 version = "0.1.0"
 author = "Roni Hokkanen"
-description = "P2P Bomberman base project with Netty matchmaking, raw UDP P2P, vmath, and Raylib"
+description = "P2P Bomberman base project with TCP matchmaking, raw UDP P2P, vmath, and Raylib"
 license = "MIT"
 
 srcDir = "src"
@@ -11,10 +11,9 @@ namedBin["Matchmaker"] = "matchmaker"
 backend = "c"
 
 # Dependencies
-requires "nim >= 2.0.0"
+requires "nim >= 2.4.0"
 requires "https://github.com/Paycei/naylib"
 requires "https://github.com/treeform/vmath"
-requires "https://github.com/treeform/netty"
 requires "https://github.com/treeform/flatty"
 requires "https://github.com/status-im/nim-confutils"
 
