@@ -13,12 +13,15 @@ Minimalistic base for a grid-based P2P Bomberman-style game using:
 
 - `DistributedSystemsProject.nimble` — Package metadata, dependencies, and build targets (`distributed-systems`, `matchmaker`)
 - `config.nims` — Shared Nim compiler settings
+- `src/NetCommon.nim` — Shared UDP endpoint types, IPv4 resolution, and generic non-blocking UDP socket helpers
 - `src/MatchmakerProtocol.nim` — Client-matchmaker TCP messages, length-prefixed framing, and UDP NAT-probe messages
 - `src/PeerProtocol.nim` — Raw UDP peer-to-peer protocol (hole punch, handshake, inputs/checksums, leader sync)
+- `src/GameSimulation.nim` — Deterministic grid simulation state and tick logic
+- `src/GameNetworking.nim` — Client matchmaking connection, ICE hole punching, and lockstep P2P tick synchronization
+- `src/GameClient.nim` — Desktop game client with CLI flags, keyboard input, and Raylib rendering
 - `src/Input.nim` — Action-mapped input system adapted from `nim-fps-game`
 - `src/RaylibConverters.nim` — Implicit conversions between Nim/`vmath` types and Raylib types
 - `src/Matchmaker.nim` — Matchmaking server pairing configurable lobbies and coordinating NAT hole punching
-- `src/Game.nim` — Client matchmaking, P2P session, grid simulation, and Raylib rendering
 
 ## Build & Run
 

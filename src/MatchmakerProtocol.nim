@@ -3,23 +3,15 @@
 
 import std/[nativesockets, net, oserrors]
 import pkg/[flatty, flatty/binny]
+import ./NetCommon
 
-export Socket, close
+export NetCommon
 
 const
   MaxTcpFrameBytes* = 65_536
   MaxProbePacketBytes* = 256
 
 type
-  EndpointAddr* = object ## Host and UDP port candidate for P2P hole punching.
-    host*: string
-    port*: int
-
-  PeerEndpoint* = object ## Assigned peer ID with both public and LAN UDP candidates.
-    id*: int
-    publicAddr*: EndpointAddr
-    localAddr*: EndpointAddr
-
   MatchmakerMsg* = object ## Client-matchmaker TCP sum-type messages.
     case
     of FindGame:
@@ -47,9 +39,7 @@ type
     of ProbeKeepAlive:
       discard
 
-  ReceivedNatProbe* = object ## Decoded UDP probe packet paired with its sender address.
-    sender*: EndpointAddr
-    msg*: NatProbeMsg
+  ReceivedNatProbe* = ReceivedUdpPacket[NatProbeMsg]
 
   TcpMatchConn* = ref object ## Non-blocking length-framed TCP connection.
     id*: uint32
@@ -58,16 +48,6 @@ type
     remotePort*: int
     rxBuf*: string
     closed*: bool
-
-func isValid*(ep: EndpointAddr): bool =
-  ep.host.len > 0 and ep.host != "0.0.0.0" and ep.port in 1..65535
-
-proc candidateAddrs*(peer: PeerEndpoint): seq[EndpointAddr] =
-  ## Returns deduplicated UDP candidate endpoints (public and LAN) for `peer`.
-  if peer.publicAddr.isValid():
-    result.add(peer.publicAddr)
-  if peer.localAddr.isValid() and peer.localAddr != peer.publicAddr:
-    result.add(peer.localAddr)
 
 proc encode*(msg: MatchmakerMsg): string =
   ## Serializes a `MatchmakerMsg` with a 4-byte length prefix for TCP transport.
@@ -79,14 +59,6 @@ proc encode*(msg: MatchmakerMsg): string =
 proc decodeMatchmakerMsg*(payload: string): MatchmakerMsg =
   ## Deserializes an unframed `MatchmakerMsg` payload.
   fromFlatty(payload, MatchmakerMsg)
-
-proc encode*(msg: NatProbeMsg): string =
-  ## Serializes a `NatProbeMsg` for UDP probe transport.
-  toFlatty(msg)
-
-proc decodeNatProbeMsg*(data: string): NatProbeMsg =
-  ## Deserializes a `NatProbeMsg` from a raw UDP datagram.
-  fromFlatty(data, NatProbeMsg)
 
 proc isWouldBlock(err: OSErrorCode): bool =
   err.int == 11 or err.int == 35 or err.int == 10035 # EAGAIN / EWOULDBLOCK
@@ -209,7 +181,7 @@ proc pollMsgs*(conn: TcpMatchConn): seq[MatchmakerMsg] =
     offset += 4 + frameLen
     try:
       result.add(decodeMatchmakerMsg(payload))
-    except CatchableError:
+    except CatchableError, Defect:
       discard
 
   if offset > 0:
@@ -217,34 +189,12 @@ proc pollMsgs*(conn: TcpMatchConn): seq[MatchmakerMsg] =
 
 proc newUdpProbeSocket*(host: string, port: int): Socket =
   ## Opens and binds a non-blocking UDP socket for NAT port discovery on the matchmaker.
-  result = newSocket(Domain.AF_INET, SockType.SOCK_DGRAM, Protocol.IPPROTO_UDP, buffered = false)
-  result.getFd().setBlocking(false)
-  result.bindAddr(Port(port), host)
+  newNonBlockingUdpSocket(host, port)
 
 proc sendNatProbe*(sock: Socket, host: string, port: int, msg: NatProbeMsg) =
   ## Sends a raw UDP `NatProbeMsg` to `(host, port)`.
-  try:
-    sock.sendTo(host, Port(port), msg.encode())
-  except OSError:
-    discard
+  sock.sendUdpPacket(host, port, msg)
 
 proc pollNatProbes*(sock: Socket): seq[ReceivedNatProbe] =
   ## Drains all queued `NatProbeMsg` datagrams from `sock`.
-  var
-    buf = newStringOfCap(MaxProbePacketBytes)
-    srcHost = ""
-    srcPort = Port(0)
-  while true:
-    try:
-      let n = sock.recvFrom(buf, MaxProbePacketBytes, srcHost, srcPort)
-      if n <= 0:
-        break
-      try:
-        result.add(ReceivedNatProbe(
-          sender: EndpointAddr(host: srcHost, port: srcPort.int),
-          msg: decodeNatProbeMsg(buf),
-        ))
-      except CatchableError:
-        discard
-    except OSError:
-      break
+  pollUdpPackets[NatProbeMsg](sock, MaxProbePacketBytes)
