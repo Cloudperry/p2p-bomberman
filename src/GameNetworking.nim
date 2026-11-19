@@ -1,12 +1,11 @@
 ## Client-side networking session for TCP matchmaking, UDP NAT probing,
 ## ICE-style P2P hole punching, and lockstep tick input synchronization.
 
-import std/[math, monotimes, random, sequtils, strformat, strutils, tables, times]
+import std/[math, monotimes, random, sequtils, strformat, strutils, tables]
 import pkg/[chronicles, vmath]
 import ./[NetCommon, MatchmakerProtocol, PeerProtocol, GameSimulation]
 
-logScope:
-  topics = "net"
+export monotonicNowSec
 
 const
   KeepAliveInterval* = 4.0
@@ -129,7 +128,7 @@ proc initGameNet*(
   port: int,
   probePort = 0,
   p2pPort = 0,
-  nowSec = epochTime(),
+  nowSec = monotonicNowSec(),
 ): GameNet =
   ## Initializes the P2P UDP socket and queues at the matchmaker.
   let
@@ -234,7 +233,7 @@ proc updateMatchmaking(net: var GameNet, sim: var GameSim, nowSec: float) =
     of StartHolePunch:
       net.phase = HolePunching
       net.holePunchStartedAt = nowSec
-      net.lastPunchSent = 0.0
+      net.lastPunchSent = nowSec - HolePunchInterval
       info "Starting ICE-style P2P hole punching", topics = "nat",
         playerId = net.myId, localUdpPort = net.peerSock.boundPort
 
@@ -271,6 +270,11 @@ proc updateMatchmaking(net: var GameNet, sim: var GameSim, nowSec: float) =
     if nowSec - net.lastKeepAliveSent >= KeepAliveInterval:
       net.lastKeepAliveSent = nowSec
       net.serverConn.sendMsg(KeepAlive())
+
+proc pruneTicksBefore[V](t: var Table[uint64, V], minTick: uint64) =
+  let stale = t.keys.toSeq.filterIt(it < minTick)
+  for k in stale:
+    t.del(k)
 
 proc handlePeerPackets(net: var GameNet, sim: var GameSim, nowSec: float) =
   for pkt in net.peerSock.pollPeerPackets():
@@ -324,6 +328,11 @@ proc handlePeerPackets(net: var GameNet, sim: var GameSim, nowSec: float) =
           localChecksum = fmt"0x{sim.currentChecksum():016x}",
           syncedChecksum = fmt"0x{syncedSim.currentChecksum():016x}"
         sim = syncedSim
+        net.tickInputs.pruneTicksBefore(sim.simTick)
+        net.sentInputs.pruneTicksBefore(sim.simTick)
+        net.localChecksums.pruneTicksBefore(sim.simTick)
+        net.localChecksums[sim.simTick] = sim.currentChecksum()
+        net.tickAccum = 0.0
         net.sentLocalTick = false
 
 proc updateHolePunching(net: var GameNet, nowSec: float) =
@@ -410,7 +419,7 @@ proc updateNetwork*(
   sim: var GameSim,
   pendingMove: var IVec2,
   dt: float,
-  nowSec = epochTime(),
+  nowSec = monotonicNowSec(),
 ) =
   ## Polls UDP P2P packets and advances matchmaking, hole punching, or lockstep simulation ticks.
   net.handlePeerPackets(sim, nowSec)

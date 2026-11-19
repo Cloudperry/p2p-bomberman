@@ -2,7 +2,7 @@
 ## (`Input`), Raylib rendering (`naylib` + `vmath`), and main loop driving
 ## `GameNetworking` and `GameSimulation`.
 
-import std/[strformat, tables, times]
+import std/[strformat, tables]
 import pkg/raylib except Vec2, Vec3, Vec4, Ivec2, Ivec3, Ivec4
 import pkg/[confutils, vmath]
 import ./[GameSimulation, GameNetworking, Input, RaylibConverters]
@@ -163,7 +163,7 @@ proc draw(client: GameClientState) =
   case client.net.phase
   of Searching:
     let
-      elapsed = int(epochTime() - client.net.searchingSince)
+      elapsed = int(monotonicNowSec() - client.net.searchingSince)
       status =
         if client.net.serverConn == nil or client.net.serverConn.closed:
           "Reconnecting to"

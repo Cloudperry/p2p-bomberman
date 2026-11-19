@@ -1,7 +1,7 @@
 ## Minimal matchmaking server using TCP (`std/net`) for control messaging and
 ## a raw UDP socket for NAT endpoint discovery.
 
-import std/[algorithm, os, sequtils, strformat, strutils, tables, times]
+import std/[algorithm, os, sequtils, strformat, strutils, tables]
 import pkg/[chronicles, confutils]
 import ./MatchmakerProtocol
 
@@ -252,7 +252,7 @@ proc main() =
     udpProbe = fmt"{cfg.host}:{udpPort}", lobbySize
 
   while true:
-    let nowSec = epochTime()
+    let nowSec = monotonicNowSec()
 
     while true:
       let client = tcpServer.acceptClient(nextConnId)

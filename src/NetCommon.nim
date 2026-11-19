@@ -1,7 +1,7 @@
 ## Shared UDP endpoint types, IPv4 resolution, and non-blocking UDP socket
 ## send/poll helpers used by both `MatchmakerProtocol` and `PeerProtocol`.
 
-import std/[nativesockets, net, strformat]
+import std/[monotimes, nativesockets, net, strformat, times]
 import pkg/[chronicles, flatty]
 
 export Socket, close, FlattyError
@@ -9,6 +9,7 @@ export Socket, close, FlattyError
 logScope:
   topics = "net"
 
+let monoStart = getMonoTime()
 var flattyGuardInitialized {.threadvar.}: bool
 
 type
@@ -24,6 +25,11 @@ type
   ReceivedUdpPacket*[M] = object ## Decoded UDP datagram paired with its sender address.
     sender*: EndpointAddr
     msg*: M
+
+proc monotonicNowSec*(): float =
+  ## Returns monotonic elapsed seconds since process start for timers and RTT.
+  ## Immune to system wall-clock jumps.
+  inNanoseconds(getMonoTime() - monoStart).float / 1_000_000_000.0
 
 func `$`*(ep: EndpointAddr): string =
   fmt"{ep.host}:{ep.port}"
