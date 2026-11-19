@@ -1,9 +1,12 @@
 ## Minimal matchmaking server using TCP (`std/net`) for control messaging and
 ## a raw UDP socket for NAT endpoint discovery.
 
-import std/[algorithm, os, strformat, strutils, tables, times]
-import pkg/confutils
+import std/[algorithm, os, sequtils, strformat, strutils, tables, times]
+import pkg/[chronicles, confutils]
 import ./MatchmakerProtocol
+
+logScope:
+  topics = "mm"
 
 const
   AppDesc = "P2P Bomberman Matchmaker Server"
@@ -66,37 +69,28 @@ proc removeFromQueue(queue: var seq[QueuedPlayer], connId: uint32): bool =
   var i = 0
   while i < queue.len:
     if queue[i].conn.id == connId:
-      queue.delete(i)
+      queue.del(i)
       result = true
     else:
       inc i
 
 func allReady(lobby: Lobby): bool =
-  for p in lobby.players:
-    if not p.ready:
-      return false
-  true
+  lobby.players.allIt(it.ready)
 
 func batchProbesReady(batch: openArray[QueuedPlayer], nowSec: float): bool =
-  for qp in batch:
-    if not qp.probeReceived and (nowSec - qp.queuedAt < ProbeWaitTimeout):
-      return false
-  true
+  batch.allIt(it.probeReceived or nowSec - it.queuedAt >= ProbeWaitTimeout)
 
 proc computeLeaderOrder(players: seq[LobbyPlayer]): seq[int] =
-  var sorted = players
-  sorted.sort do (a, b: LobbyPlayer) -> int:
+  players.sorted(proc(a, b: LobbyPlayer): int =
     result = cmp(a.avgPingMs, b.avgPingMs)
     if result == 0:
       result = cmp(a.id, b.id)
-  for p in sorted:
-    result.add(p.id)
+  ).mapIt(it.id)
 
 proc prunePendingProbes(pending: var Table[uint64, PendingProbe], nowSec: float) =
-  var expired: seq[uint64]
-  for token, probe in pending:
-    if nowSec - probe.seenAt >= PendingProbeTtl:
-      expired.add(token)
+  let expired = pending.pairs.toSeq
+    .filterIt(nowSec - it[1].seenAt >= PendingProbeTtl)
+    .mapIt(it[0])
   for token in expired:
     pending.del(token)
 
@@ -111,7 +105,8 @@ proc tryFormLobby(
       break
 
     let batch = queue[0 ..< lobbySize]
-    queue = queue[lobbySize .. ^1]
+    for i in countdown(lobbySize - 1, 0):
+      queue.del(i)
 
     let lobby = Lobby()
     var
@@ -127,9 +122,7 @@ proc tryFormLobby(
         localAddr: qp.localAddr,
       )
       endpoints.add(ep)
-      summaries.add(
-        fmt"p{i}=pub({ep.publicAddr.host}:{ep.publicAddr.port})/lan({ep.localAddr.host}:{ep.localAddr.port})"
-      )
+      summaries.add(fmt"p{i}=pub({ep.publicAddr})/lan({ep.localAddr})")
 
     for lp in lobby.players:
       lp.conn.sendMsg(MatchFound(
@@ -139,8 +132,7 @@ proc tryFormLobby(
       ))
       lp.conn.sendMsg(StartHolePunch())
 
-    let joined = summaries.join(", ")
-    echo fmt"[MM] Formed lobby ({lobbySize} players): {joined}"
+    info "Formed lobby", lobbySize, peers = summaries.join(", ")
 
 proc handleNatProbes(
     probeSock: Socket,
@@ -161,7 +153,7 @@ proc handleNatProbes(
             qp.probeReceived = true
             qp.conn.sendMsg(ProbeAck(externalAddr: pkt.sender))
             if changed:
-              echo fmt"[MM] Probed UDP endpoint for connId={qp.conn.id}: {pkt.sender.host}:{pkt.sender.port}"
+              info "Probed UDP endpoint", connId = qp.conn.id, externalAddr = pkt.sender
             break
 
         if not matched:
@@ -198,11 +190,12 @@ proc handleClientMsg(
       pendingProbes.del(probeToken)
       conn.sendMsg(ProbeAck(externalAddr: qp.publicAddr))
     queue.add(qp)
-    echo fmt"[MM] Queued connId={conn.id} tcp={conn.remoteHost}:{conn.remotePort} lan={qp.localAddr.host}:{qp.localAddr.port} (queue={queue.len}/{lobbySize})"
+    info "Player queued", connId = conn.id, tcp = fmt"{conn.remoteHost}:{conn.remotePort}",
+      lan = qp.localAddr, queue = fmt"{queue.len}/{lobbySize}"
 
   of LeaveQueue:
     if queue.removeFromQueue(conn.id):
-      echo fmt"[MM] Player left queue: connId={conn.id} (queue={queue.len}/{lobbySize})"
+      info "Player left queue", connId = conn.id, queue = fmt"{queue.len}/{lobbySize}"
 
   of KeepAlive:
     conn.sendMsg(KeepAlive())
@@ -210,17 +203,15 @@ proc handleClientMsg(
   of PeerReady(avgPingMs):
     if conn.id in connToLobby:
       let lobby = connToLobby[conn.id]
-      var
-        senderId = -1
-        readyCount = 0
+      var senderId = -1
       for lp in lobby.players.mitems:
         if lp.conn.id == conn.id:
           lp.ready = true
           lp.avgPingMs = avgPingMs
           senderId = lp.id
-        if lp.ready:
-          inc readyCount
-      echo fmt"[MM] Player {senderId} ready (avgPing={avgPingMs:.1f}ms, {readyCount}/{lobby.players.len})"
+      let readyCount = lobby.players.countIt(it.ready)
+      info "Player ready", playerId = senderId, avgPingMs = fmt"{avgPingMs:.1f}ms",
+        ready = fmt"{readyCount}/{lobby.players.len}"
       if lobby.allReady():
         let order = computeLeaderOrder(lobby.players)
         let leaderId = order[0]
@@ -230,7 +221,7 @@ proc handleClientMsg(
             leaderOrder: order,
           ))
           connToLobby.del(lp.conn.id)
-        echo fmt"[MM] Started match (leaderId={leaderId}, order={order})"
+        info "Started match", leaderId, order
 
   of ProbeAck, MatchFound, StartHolePunch, StartGame:
     discard
@@ -238,7 +229,7 @@ proc handleClientMsg(
 proc main() =
   let cfg = MatchmakerConfig.load(copyrightBanner = AppDesc)
   if cfg.lobbySize < 2:
-    echo fmt"[MM] Invalid --lobbySize={cfg.lobbySize}; must be at least 2"
+    error "Invalid --lobbySize; must be at least 2", lobbySize = cfg.lobbySize
     quit(1)
 
   let
@@ -257,7 +248,8 @@ proc main() =
     connToLobby: Table[uint32, Lobby]
     pendingProbes: Table[uint64, PendingProbe]
 
-  echo fmt"[MM] Matchmaker listening on TCP {cfg.host}:{cfg.port}, UDP probe {cfg.host}:{udpPort} (lobby size: {lobbySize})"
+  info "Matchmaker listening", tcp = fmt"{cfg.host}:{cfg.port}",
+    udpProbe = fmt"{cfg.host}:{udpPort}", lobbySize
 
   while true:
     let nowSec = epochTime()
@@ -279,8 +271,9 @@ proc main() =
         let wasQueued = queue.removeFromQueue(c.id)
         let wasInLobby = c.id in connToLobby
         connToLobby.del(c.id)
-        clients.delete(i)
-        echo fmt"[MM] Disconnected connId={c.id} ({c.remoteHost}:{c.remotePort}, wasQueued={wasQueued}, wasInLobby={wasInLobby})"
+        clients.del(i)
+        info "Client disconnected", connId = c.id, remote = fmt"{c.remoteHost}:{c.remotePort}",
+          wasQueued, wasInLobby
       else:
         inc i
 

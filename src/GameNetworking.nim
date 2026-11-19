@@ -1,9 +1,12 @@
 ## Client-side networking session for TCP matchmaking, UDP NAT probing,
 ## ICE-style P2P hole punching, and lockstep tick input synchronization.
 
-import std/[monotimes, random, strformat, strutils, tables, times]
-import pkg/vmath
+import std/[math, monotimes, random, sequtils, strformat, strutils, tables, times]
+import pkg/[chronicles, vmath]
 import ./[NetCommon, MatchmakerProtocol, PeerProtocol, GameSimulation]
+
+logScope:
+  topics = "net"
 
 const
   KeepAliveInterval* = 4.0
@@ -83,7 +86,7 @@ proc observePeerAddress(
   ## Records inbound traffic from `sender` and nominates it as the active endpoint for `peerId`.
   status.lastHeard = nowSec
   if not status.heardFromPeer or status.activeAddr != sender:
-    echo fmt"[NAT] Peer {peerId} nominated endpoint {sender.host}:{sender.port}"
+    info "Nominated peer endpoint", topics = "nat", peerId, endpoint = sender
     status.activeAddr = sender
   status.heardFromPeer = true
   if sender notin status.candidates:
@@ -117,7 +120,8 @@ proc connectAndQueue*(net: var GameNet, nowSec: float) =
     ))
     net.sendP2pProbe(nowSec)
   except CatchableError as e:
-    echo fmt"[MM] TCP connect to {net.serverIp}:{net.serverPort} failed: {e.msg}"
+    warn "TCP connect to matchmaker failed", topics = "mm",
+      server = fmt"{net.serverIp}:{net.serverPort}", err = e.msg
     net.serverConn = nil
 
 proc initGameNet*(
@@ -144,7 +148,8 @@ proc initGameNet*(
     peerSock: peerSock,
   )
   result.connectAndQueue(nowSec)
-  echo fmt"[MM] Queued at matchmaker TCP {host} ({resolvedIp}):{port}, UDP probe :{actualProbePort} (local UDP :{result.peerSock.boundPort})"
+  info "Queued at matchmaker", topics = "mm", host, tcp = fmt"{resolvedIp}:{port}",
+    udpProbePort = actualProbePort, localUdpPort = result.peerSock.boundPort
 
 proc close*(net: var GameNet) =
   ## Closes both the P2P UDP socket and the matchmaker TCP connection if open.
@@ -155,22 +160,17 @@ proc close*(net: var GameNet) =
 
 proc handshakedPeerCount*(net: GameNet): int =
   ## Returns the number of remote peers that have completed a two-way P2P handshake.
-  for status in net.peers.values:
-    if status.recvHandshake and status.ackHandshake:
-      inc result
+  net.peers.values.toSeq.countIt(it.recvHandshake and it.ackHandshake)
 
 proc allPeersHandshaked*(net: GameNet): bool =
   ## Returns true when all remote peers in the lobby have completed P2P handshakes.
-  net.peers.len > 0 and net.handshakedPeerCount() == net.peers.len
+  net.peers.len > 0 and net.peers.values.toSeq.allIt(it.recvHandshake and it.ackHandshake)
 
 proc averagePingMs*(net: GameNet): float =
   ## Returns the average round-trip handshake ping in milliseconds across all peers.
   if net.peers.len == 0:
     return 0.0
-  var total = 0.0
-  for status in net.peers.values:
-    total += status.pingMs
-  total / net.peers.len.float
+  net.peers.values.toSeq.mapIt(it.pingMs).sum() / net.peers.len.float
 
 proc broadcastToPeers*(net: GameNet, msg: PeerMsg) =
   ## Sends `msg` to the active endpoint of every peer in the match.
@@ -181,17 +181,12 @@ proc allInputsReadyForCurrentTick(net: GameNet, simTick: uint64): bool =
   if simTick notin net.tickInputs:
     return false
   let inputsForTick = net.tickInputs[simTick]
-  if net.myId notin inputsForTick:
-    return false
-  for peerId in net.peers.keys:
-    if peerId notin inputsForTick:
-      return false
-  true
+  net.myId in inputsForTick and net.peers.keys.toSeq.allIt(it in inputsForTick)
 
 proc updateMatchmaking(net: var GameNet, sim: var GameSim, nowSec: float) =
   if net.serverConn == nil or net.serverConn.closed:
     if net.serverConn != nil and net.serverConn.closed:
-      echo fmt"[MM] Lost TCP connection to matchmaker (phase={net.phase}); retrying..."
+      warn "Lost TCP connection to matchmaker; retrying", topics = "mm", phase = net.phase
       net.serverConn = nil
       net.probeConfirmed = false
       if net.phase == HolePunching:
@@ -199,7 +194,7 @@ proc updateMatchmaking(net: var GameNet, sim: var GameSim, nowSec: float) =
         net.readySent = false
         net.peers.clear()
     if net.phase == Searching and nowSec - net.lastConnectAttempt >= ReconnectInterval:
-      echo fmt"[MM] Reconnecting to matchmaker {net.serverHost}:{net.serverPort}..."
+      info "Reconnecting to matchmaker", topics = "mm", server = fmt"{net.serverHost}:{net.serverPort}"
       net.connectAndQueue(nowSec)
     return
 
@@ -210,7 +205,8 @@ proc updateMatchmaking(net: var GameNet, sim: var GameSim, nowSec: float) =
 
     of ProbeAck(externalAddr):
       if not net.probeConfirmed:
-        echo fmt"[NAT] External UDP endpoint confirmed by matchmaker: {externalAddr.host}:{externalAddr.port} (local=:{net.peerSock.boundPort})"
+        info "External UDP endpoint confirmed by matchmaker", topics = "nat",
+          externalAddr, localUdpPort = net.peerSock.boundPort
       net.probeConfirmed = true
 
     of MatchFound(yourId, leaderId, peers):
@@ -220,40 +216,35 @@ proc updateMatchmaking(net: var GameNet, sim: var GameSim, nowSec: float) =
       net.tickInputs.clear()
       net.sentInputs.clear()
       net.localChecksums.clear()
-      for ep in peers:
-        if ep.id != net.myId:
-          let cands = ep.candidateAddrs()
-          let primary = if cands.len > 0: cands[0] else: ep.publicAddr
-          net.peers[ep.id] = PeerStatus(
-            candidates: cands,
-            activeAddr: primary,
-            lastHeard: nowSec,
-          )
-          var candStrs: seq[string]
-          for c in cands:
-            candStrs.add(fmt"{c.host}:{c.port}")
-          let joinedCands = candStrs.join(", ")
-          echo fmt"[NAT] Peer {ep.id} candidates: {joinedCands}"
-      echo fmt"[MM] Match found: myId={net.myId}, peers={net.peers.len}"
+      for ep in peers.filterIt(it.id != net.myId):
+        let cands = ep.candidateAddrs()
+        let primary = if cands.len > 0: cands[0] else: ep.publicAddr
+        net.peers[ep.id] = PeerStatus(
+          candidates: cands,
+          activeAddr: primary,
+          lastHeard: nowSec,
+        )
+        info "Peer candidates received", topics = "nat", peerId = ep.id,
+          candidates = cands.mapIt($it).join(", ")
+      info "Match found", topics = "mm", myId = net.myId, peerCount = net.peers.len
 
     of StartHolePunch:
       net.phase = HolePunching
       net.holePunchStartedAt = nowSec
       net.lastPunchSent = 0.0
-      echo fmt"[NAT] Starting ICE-style P2P hole punching (player={net.myId}, localPort={net.peerSock.boundPort})"
+      info "Starting ICE-style P2P hole punching", topics = "nat",
+        playerId = net.myId, localUdpPort = net.peerSock.boundPort
 
     of StartGame(startLeaderId, leaderOrder):
       net.leaderId = startLeaderId
       net.leaderOrder = leaderOrder
-      var playerIds = @[net.myId]
-      for peerId in net.peers.keys:
-        playerIds.add(peerId)
-      sim.initSimulation(playerIds)
+      sim.initSimulation(net.myId & net.peers.keys.toSeq)
       net.tickAccum = 0.0
       net.sentLocalTick = false
       net.phase = Playing
       let elapsed = nowSec - net.holePunchStartedAt
-      echo fmt"[MM] Match started in {elapsed:.2f}s! player={net.myId}, leader={net.leaderId}, order={net.leaderOrder}"
+      info "Match started", topics = "mm", elapsed = fmt"{elapsed:.2f}s",
+        playerId = net.myId, leaderId = net.leaderId, order = net.leaderOrder
       net.serverConn.close()
       net.serverConn = nil
       return
@@ -342,7 +333,7 @@ proc updateHolePunching(net: var GameNet, nowSec: float) =
       net.serverConn != nil and not net.serverConn.closed:
     net.readySent = true
     let avgPing = net.averagePingMs()
-    echo fmt"[NAT] P2P handshakes complete (avgPing={avgPing:.1f}ms), sending PeerReady"
+    info "P2P handshakes complete, sending PeerReady", topics = "nat", avgPingMs = fmt"{avgPing:.1f}ms"
     net.serverConn.sendMsg(PeerReady(avgPingMs: avgPing))
 
 proc updatePlaying(

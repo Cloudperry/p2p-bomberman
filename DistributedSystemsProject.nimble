@@ -16,6 +16,7 @@ requires "https://github.com/Paycei/naylib"
 requires "https://github.com/treeform/vmath"
 requires "https://github.com/treeform/flatty"
 requires "https://github.com/status-im/nim-confutils"
+requires "https://github.com/status-im/nim-chronicles"
 
 task gendocs, "Generate documentation for the source modules":
   exec "nim doc --project --index:on --outdir:docs/generated src/GameClient.nim"
