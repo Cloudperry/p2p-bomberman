@@ -316,12 +316,22 @@ proc handlePeerPackets(net: var GameNet, sim: var GameSim, nowSec: float) =
               peerId = sid, tick, leaderTick = sim.simTick,
               peerChecksum = fmt"0x{stateChecksum:016x}",
               localChecksum = fmt"0x{localChecksum:016x}"
+            # Note: `handlePeerPackets` runs before `updatePlaying`, so `sim` here
+            # is still at pre-step tick `T` (about to advance to `T + 1`). See the
+            # `SyncState` handler below for how this interacts with follower recovery.
             net.broadcastToPeers(SyncState(
               senderId: net.myId,
               sim: sim,
             ))
 
     of SyncState(syncedSim):
+      # Known limitation: when leader and follower stay in lockstep, the leader's
+      # `PeerInput(T)` is sent before `SyncState(T)` and typically advances the
+      # follower to `T + 1` before `SyncState(T)` arrives, causing
+      # `syncedSim.simTick >= sim.simTick` (`T >= T + 1`) to reject the resync.
+      # Fixing this properly requires either gating on a monotonic sync sequence
+      # (allowing rollback from `T + 1` to `T` while ignoring stale/reordered
+      # `SyncState` packets) or broadcasting post-step state aligned with peers.
       if net.myId != net.leaderId and syncedSim.simTick >= sim.simTick:
         warn "Applying SyncState from leader", topics = "sync",
           leaderId = sid, localTick = sim.simTick, syncedTick = syncedSim.simTick,
