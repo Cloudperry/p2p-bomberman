@@ -2,6 +2,10 @@
 ## raw UDP NAT endpoint discovery using Nim 2.4 sum types.
 
 import std/[nativesockets, net, oserrors]
+when defined(windows):
+  import std/winlean
+else:
+  import std/posix
 import pkg/[flatty, flatty/binny]
 import ./NetCommon
 
@@ -61,7 +65,10 @@ proc decodeMatchmakerMsg*(payload: string): MatchmakerMsg =
   fromFlatty(payload, MatchmakerMsg)
 
 proc isWouldBlock(err: OSErrorCode): bool =
-  err.int == 11 or err.int == 35 or err.int == 10035 # EAGAIN / EWOULDBLOCK
+  when defined(windows):
+    err.int == WSAEWOULDBLOCK
+  else:
+    err.int == EAGAIN or err.int == EWOULDBLOCK
 
 proc newTcpListenSocket*(host: string, port: int): Socket =
   ## Creates, binds, and listens on a non-blocking TCP server socket.

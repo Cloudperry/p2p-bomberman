@@ -1,7 +1,7 @@
 ## Deterministic grid simulation for the P2P Bomberman base game.
 ## Independent of Raylib rendering and socket/network transport.
 
-import std/[algorithm, hashes, tables]
+import std/[algorithm, hashes, sequtils, tables]
 import pkg/vmath
 
 const
@@ -36,15 +36,11 @@ func spawnPosForPlayer*(id: int): IVec2 =
 
 proc initSimulation*(sim: var GameSim, playerIds: openArray[int]) =
   ## Resets `sim` to tick 0 and spawns players in deterministic sorted ID order.
-  sim.players.setLen(0)
   sim.simTick = 0
-  var sortedIds = @playerIds
-  sortedIds.sort()
-  for id in sortedIds:
-    sim.players.add(Player(
-      id: id,
-      gridPos: spawnPosForPlayer(id),
-    ))
+  sim.players = playerIds.sorted().mapIt(Player(
+    id: it,
+    gridPos: spawnPosForPlayer(it),
+  ))
 
 func currentChecksum*(sim: GameSim): uint64 =
   ## Computes a deterministic checksum of the current simulation state.

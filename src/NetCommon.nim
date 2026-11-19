@@ -1,7 +1,7 @@
 ## Shared UDP endpoint types, IPv4 resolution, and non-blocking UDP socket
 ## send/poll helpers used by both `MatchmakerProtocol` and `PeerProtocol`.
 
-import std/[nativesockets, net]
+import std/[nativesockets, net, strformat]
 import pkg/flatty
 
 export Socket, close
@@ -19,6 +19,9 @@ type
   ReceivedUdpPacket*[M] = object ## Decoded UDP datagram paired with its sender address.
     sender*: EndpointAddr
     msg*: M
+
+func `$`*(ep: EndpointAddr): string =
+  fmt"{ep.host}:{ep.port}"
 
 func isValid*(ep: EndpointAddr): bool =
   ## Returns true when `ep` has a routable host string and valid UDP port number.
