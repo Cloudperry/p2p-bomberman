@@ -216,6 +216,9 @@ proc updateMatchmaking(net: var GameNet, sim: var GameSim, nowSec: float) =
       net.tickInputs.clear()
       net.sentInputs.clear()
       net.localChecksums.clear()
+      # Note: `sim.simTick` is only reset in `StartGame`. If rematch / play-again
+      # support is added later, reset `sim.simTick = 0` here too so `handlePeerPackets`
+      # (`if tick >= sim.simTick`) doesn't drop early tick-0 inputs during `HolePunching`.
       for ep in peers.filterIt(it.id != net.myId):
         let cands = ep.candidateAddrs()
         let primary = if cands.len > 0: cands[0] else: ep.publicAddr
@@ -239,6 +242,7 @@ proc updateMatchmaking(net: var GameNet, sim: var GameSim, nowSec: float) =
       net.leaderId = startLeaderId
       net.leaderOrder = leaderOrder
       sim.initSimulation(net.myId & net.peers.keys.toSeq)
+      net.localChecksums[sim.simTick] = sim.currentChecksum()
       net.tickAccum = 0.0
       net.sentLocalTick = false
       net.phase = Playing
@@ -302,7 +306,12 @@ proc handlePeerPackets(net: var GameNet, sim: var GameSim, nowSec: float) =
           net.tickInputs[tick][sid] = moveDir
 
         if net.myId == net.leaderId and tick in net.localChecksums:
-          if stateChecksum != net.localChecksums[tick]:
+          let localChecksum = net.localChecksums[tick]
+          if stateChecksum != localChecksum:
+            warn "Checksum mismatch detected; broadcasting SyncState", topics = "sync",
+              peerId = sid, tick, leaderTick = sim.simTick,
+              peerChecksum = fmt"0x{stateChecksum:016x}",
+              localChecksum = fmt"0x{localChecksum:016x}"
             net.broadcastToPeers(SyncState(
               senderId: net.myId,
               sim: sim,
@@ -310,6 +319,10 @@ proc handlePeerPackets(net: var GameNet, sim: var GameSim, nowSec: float) =
 
     of SyncState(syncedSim):
       if net.myId != net.leaderId and syncedSim.simTick >= sim.simTick:
+        warn "Applying SyncState from leader", topics = "sync",
+          leaderId = sid, localTick = sim.simTick, syncedTick = syncedSim.simTick,
+          localChecksum = fmt"0x{sim.currentChecksum():016x}",
+          syncedChecksum = fmt"0x{syncedSim.currentChecksum():016x}"
         sim = syncedSim
         net.sentLocalTick = false
 
@@ -365,13 +378,19 @@ proc updatePlaying(
     ))
 
   if net.sentLocalTick:
-    if net.allInputsReadyForCurrentTick(sim.simTick) or
-        (nowSec - net.waitForInputsSince >= TickFallbackTimeout):
+    let allReady = net.allInputsReadyForCurrentTick(sim.simTick)
+    if allReady or (nowSec - net.waitForInputsSince >= TickFallbackTimeout):
+      if not allReady:
+        warn "Tick fallback timeout; stepping without all peer inputs", topics = "sync",
+          tick = sim.simTick,
+          receivedFrom = net.tickInputs.getOrDefault(sim.simTick).keys.toSeq
       let
         completedTick = sim.simTick
         inputsForTick = net.tickInputs.getOrDefault(completedTick)
       sim.stepTick(inputsForTick)
-      net.localChecksums[completedTick] = sim.currentChecksum()
+      # Store checksum under the new `sim.simTick` so `localChecksums[T]` always
+      # matches the pre-step state checksum that peers send in `PeerInput(tick: T)`.
+      net.localChecksums[sim.simTick] = sim.currentChecksum()
       if completedTick >= 32:
         net.localChecksums.del(completedTick - 32)
         net.sentInputs.del(completedTick - 32)
