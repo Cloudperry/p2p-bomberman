@@ -1,6 +1,6 @@
 ## Nim
 Before writing, reviewing, or debugging Nim code, read and follow the matching
-`nim-*` skill (`SKILL.md`) under `.agents/skills/`.
+`nim-*` skill (`SKILL.md`) under `.agents/skills/planetis-m/` subfolders.
 
 ### Nim Language Server MCP (`nimlangserver`)
 If the `nimlangserver` MCP tools (`nimFindSymbols`, `nimFindReferences`,
