@@ -44,10 +44,6 @@ proc close*(ps: var PeerSocket) =
     ps.socket.close()
     ps.socket = nil
 
-proc sendPeerMsg*(ps: PeerSocket, target: EndpointAddr, msg: PeerMsg) =
-  ## Sends a raw UDP `PeerMsg` to `target`.
-  ps.socket.sendUdpPacket(target, msg)
-
 proc pollPeerPackets*(ps: PeerSocket): seq[ReceivedPeerPacket] =
   ## Drains all queued `PeerMsg` UDP datagrams from the non-blocking socket.
   pollUdpPackets[PeerMsg](ps.socket, MaxUdpPacketBytes)

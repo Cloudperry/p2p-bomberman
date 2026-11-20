@@ -190,9 +190,6 @@ proc run(action: Action, i: ActionInputs): bool =
       discard
   false
 
-proc run[A: enum](actions: Actions[A], actionName: A, i: ActionInputs): bool =
-  actions[actionName].run(i)
-
 type InputsToActions*[A: enum, I] = Table[I, A]
 
 proc addRecordingInputReader*[A, I: enum, T](
@@ -206,7 +203,7 @@ proc addRecordingInputReader*[A, I: enum, T](
   for inputName, actionName in inputsToActions.pairs:
     if actionName in rs.actions:
       let input = reader(inputName).wrapInput()
-      let actionExecuted = rs.actions.run(actionName, input)
+      let actionExecuted = rs.actions[actionName].run(input)
       if recordingEnabled and actionExecuted:
         rs.recordActionAndFlushToFile RecordedAction[A](
           actionName: actionName, inputs: input, tickN: tickN

@@ -57,7 +57,7 @@ proc candidateAddrs*(peer: PeerEndpoint): seq[EndpointAddr] =
   if peer.localAddr.isValid() and peer.localAddr != peer.publicAddr:
     result.add(peer.localAddr)
 
-proc decodeFlattyExact*[T](data: string, _: typedesc[T]): T =
+proc decodeFlattyExact*(T: typedesc, data: string): T =
   ## Deserializes `T` from `data`, ensuring the entire buffer is consumed.
   ## Raises `FlattyError` on invalid counts/discriminators or trailing bytes,
   ## and `IndexDefect` if the buffer is truncated mid-field.
@@ -101,11 +101,6 @@ proc sendUdpPacket*[M](sock: Socket, host: string, port: int, msg: M) =
   except OSError:
     discard
 
-proc sendUdpPacket*[M](sock: Socket, target: EndpointAddr, msg: M) =
-  ## Serializes `msg` with `flatty` and sends it as a raw UDP datagram to `target`.
-  if target.isValid():
-    sock.sendUdpPacket(target.host, target.port, msg)
-
 proc pollUdpPackets*[M](sock: Socket, maxPacketBytes: int): seq[ReceivedUdpPacket[M]] =
   ## Drains all queued UDP datagrams from `sock` and deserializes each as `M`.
   ## Invalid or malformed datagrams are logged and rejected.
@@ -122,7 +117,7 @@ proc pollUdpPackets*[M](sock: Socket, maxPacketBytes: int): seq[ReceivedUdpPacke
       try:
         result.add(ReceivedUdpPacket[M](
           sender: sender,
-          msg: decodeFlattyExact(buf, M),
+          msg: M.decodeFlattyExact(buf),
         ))
       except CatchableError as e:
         logInvalidUdpPacket($M, sender, buf.len, e.msg, truncated = false)

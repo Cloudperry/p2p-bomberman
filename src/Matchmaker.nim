@@ -236,7 +236,7 @@ proc main() =
     lobbySize = cfg.lobbySize
     udpPort = if cfg.probePort > 0: cfg.probePort else: cfg.port
     tcpServer = newTcpListenSocket(cfg.host, cfg.port)
-    probeSock = newUdpProbeSocket(cfg.host, udpPort)
+    probeSock = newNonBlockingUdpSocket(cfg.host, udpPort)
   defer:
     tcpServer.close()
     probeSock.close()

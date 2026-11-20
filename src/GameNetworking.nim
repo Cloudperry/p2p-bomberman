@@ -71,10 +71,11 @@ type
 proc sendToPeerCandidates(ps: PeerSocket, status: PeerStatus, msg: PeerMsg) =
   ## Sends `msg` to the nominated active endpoint if known, or to all ICE candidates.
   if status.heardFromPeer and status.activeAddr.isValid():
-    ps.sendPeerMsg(status.activeAddr, msg)
+    ps.socket.sendUdpPacket(status.activeAddr.host, status.activeAddr.port, msg)
   else:
     for cand in status.candidates:
-      ps.sendPeerMsg(cand, msg)
+      if cand.isValid():
+        ps.socket.sendUdpPacket(cand.host, cand.port, msg)
 
 proc observePeerAddress(
   status: var PeerStatus,
@@ -93,10 +94,10 @@ proc observePeerAddress(
 
 proc sendP2pProbe(net: var GameNet, nowSec: float) =
   net.lastProbeSent = nowSec
-  net.peerSock.socket.sendNatProbe(
+  net.peerSock.socket.sendUdpPacket(
     net.serverIp,
     net.probePort,
-    ProbeRegister(token: net.probeToken),
+    NatProbeMsg(ProbeRegister(token: net.probeToken)),
   )
 
 proc connectAndQueue*(net: var GameNet, nowSec: float) =
@@ -174,7 +175,8 @@ proc averagePingMs*(net: GameNet): float =
 proc broadcastToPeers*(net: GameNet, msg: PeerMsg) =
   ## Sends `msg` to the active endpoint of every peer in the match.
   for status in net.peers.values:
-    net.peerSock.sendPeerMsg(status.activeAddr, msg)
+    if status.activeAddr.isValid():
+      net.peerSock.socket.sendUdpPacket(status.activeAddr.host, status.activeAddr.port, msg)
 
 proc allInputsReadyForCurrentTick(net: GameNet, simTick: uint64): bool =
   if simTick notin net.tickInputs:
@@ -261,10 +263,10 @@ proc updateMatchmaking(net: var GameNet, sim: var GameSim, nowSec: float) =
         net.sendP2pProbe(nowSec)
       elif net.probeConfirmed and nowSec - net.lastP2pKeepAlive >= P2pKeepAliveInterval:
         net.lastP2pKeepAlive = nowSec
-        net.peerSock.socket.sendNatProbe(
+        net.peerSock.socket.sendUdpPacket(
           net.serverIp,
           net.probePort,
-          ProbeKeepAlive(),
+          NatProbeMsg(ProbeKeepAlive()),
         )
 
     if nowSec - net.lastKeepAliveSent >= KeepAliveInterval:
@@ -290,14 +292,17 @@ proc handlePeerPackets(net: var GameNet, sim: var GameSim, nowSec: float) =
       if sid in net.peers:
         if not ack:
           net.peers[sid].recvHandshake = true
-          net.peerSock.sendPeerMsg(
-            net.peers[sid].activeAddr,
-            Handshake(
-              senderId: net.myId,
-              ack: true,
-              timestamp: timestamp,
-            ),
-          )
+          let target = net.peers[sid].activeAddr
+          if target.isValid():
+            net.peerSock.socket.sendUdpPacket(
+              target.host,
+              target.port,
+              PeerMsg(Handshake(
+                senderId: net.myId,
+                ack: true,
+                timestamp: timestamp,
+              )),
+            )
         else:
           net.peers[sid].ackHandshake = true
           net.peers[sid].pingMs = max(0.0, (nowSec - timestamp) * 1000.0)
@@ -351,7 +356,12 @@ proc updateHolePunching(net: var GameNet, nowSec: float) =
     for status in net.peers.values:
       if not (status.recvHandshake and status.ackHandshake):
         for cand in status.candidates:
-          net.peerSock.sendPeerMsg(cand, HolePunch(senderId: net.myId))
+          if cand.isValid():
+            net.peerSock.socket.sendUdpPacket(
+              cand.host,
+              cand.port,
+              PeerMsg(HolePunch(senderId: net.myId)),
+            )
         net.peerSock.sendToPeerCandidates(
           status,
           Handshake(

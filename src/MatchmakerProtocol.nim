@@ -63,10 +63,6 @@ proc encode*(msg: MatchmakerMsg): string =
   result.addUint32(payload.len.uint32)
   result.add(payload)
 
-proc decodeMatchmakerMsg*(payload: string): MatchmakerMsg =
-  ## Deserializes an unframed `MatchmakerMsg` payload, rejecting trailing bytes.
-  decodeFlattyExact(payload, MatchmakerMsg)
-
 proc isWouldBlock(err: OSErrorCode): bool =
   when defined(windows):
     err.int == WSAEWOULDBLOCK
@@ -198,7 +194,7 @@ proc pollMsgs*(conn: TcpMatchConn): seq[MatchmakerMsg] =
     let payload = conn.rxBuf[offset + 4 ..< offset + 4 + frameLen]
     offset += 4 + frameLen
     try:
-      result.add(decodeMatchmakerMsg(payload))
+      result.add(MatchmakerMsg.decodeFlattyExact(payload))
     except CatchableError as e:
       error "Rejected invalid TCP MatchmakerMsg",
         connId = conn.id, remote = fmt"{conn.remoteHost}:{conn.remotePort}",
@@ -210,14 +206,6 @@ proc pollMsgs*(conn: TcpMatchConn): seq[MatchmakerMsg] =
 
   if offset > 0:
     conn.rxBuf = conn.rxBuf[offset .. ^1]
-
-proc newUdpProbeSocket*(host: string, port: int): Socket =
-  ## Opens and binds a non-blocking UDP socket for NAT port discovery on the matchmaker.
-  newNonBlockingUdpSocket(host, port)
-
-proc sendNatProbe*(sock: Socket, host: string, port: int, msg: NatProbeMsg) =
-  ## Sends a raw UDP `NatProbeMsg` to `(host, port)`.
-  sock.sendUdpPacket(host, port, msg)
 
 proc pollNatProbes*(sock: Socket): seq[ReceivedNatProbe] =
   ## Drains all queued `NatProbeMsg` datagrams from `sock`.
