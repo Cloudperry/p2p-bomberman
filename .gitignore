@@ -9,12 +9,13 @@ nimcache/
 *.dll
 *.dylib
 
-# Generated docs and coverage
+# Generated docs, coverage, and local test logs
 docs/generated/
 docs/coverage/
 htmldocs/
 coverage/
 lcov.info
+logs/
 
 # Nimble local files
 nimble.paths

@@ -14,8 +14,9 @@ usage() {
 Usage: run_local_test.sh [OPTIONS] [CLIENTS] [PORT]
 
 Starts the local matchmaker server on 127.0.0.1 and launches N game clients
-connecting to it. Automatically shuts down the matchmaker once all clients exit
-or when interrupted with Ctrl+C.
+connecting to it. Redirects each process's stdout and stderr to automatically
+named log files under logs/run_YYYYMMDD_HHMMSS/. Automatically shuts down the
+matchmaker once all clients exit or when interrupted with Ctrl+C.
 
 Positional arguments:
   CLIENTS             Number of game clients to launch (positive integer, unchecked upper bound; default: 2)
@@ -104,6 +105,11 @@ if [[ ! -x "$MATCHMAKER_BIN" || ! -x "$CLIENT_BIN" ]]; then
   exit 1
 fi
 
+RUN_STAMP="$(date +%Y%m%d_%H%M%S)"
+LOG_DIR="$ROOT_DIR/logs/run_${RUN_STAMP}"
+mkdir -p "$LOG_DIR"
+MATCHMAKER_LOG="$LOG_DIR/matchmaker.log"
+
 MATCHMAKER_PID=""
 CLIENT_PIDS=()
 
@@ -128,19 +134,22 @@ cleanup() {
 
 trap cleanup EXIT INT TERM
 
+echo "[run_local_test] Logs directory: $LOG_DIR"
 echo "[run_local_test] Starting matchmaker on $HOST:$PORT..."
-"$MATCHMAKER_BIN" --host="$HOST" --port="$PORT" &
+"$MATCHMAKER_BIN" --host="$HOST" --port="$PORT" > "$MATCHMAKER_LOG" 2>&1 &
 MATCHMAKER_PID=$!
 
 sleep 0.25
 if ! kill -0 "$MATCHMAKER_PID" 2>/dev/null; then
   echo "Error: Matchmaker exited immediately (is port $PORT already in use?)." >&2
+  echo "See log: $MATCHMAKER_LOG" >&2
   exit 1
 fi
 
 echo "[run_local_test] Launching $CLIENTS client(s) connecting to $HOST:$PORT..."
 for (( i = 1; i <= CLIENTS; i++ )); do
-  "$CLIENT_BIN" --host="$HOST" --port="$PORT" &
+  client_log="$LOG_DIR/client_${i}.log"
+  "$CLIENT_BIN" --host="$HOST" --port="$PORT" > "$client_log" 2>&1 &
   CLIENT_PIDS+=("$!")
 done
 

@@ -6,8 +6,9 @@ Starts a local matchmaker server and launches N game clients connected to it.
 Spins up bin\matchmaker.exe on 127.0.0.1 and opens N instances of
 bin\distributed-systems.exe pointed at the local matchmaker. N is not capped
 to an upper limit so larger player counts (e.g. 8) can be tested freely.
-Stops the matchmaker and any remaining client processes once all client windows
-close or when interrupted with Ctrl+C.
+Redirects each process's stdout and stderr to automatically named log files
+under logs\run_YYYYMMDD_HHMMSS\. Stops the matchmaker and any remaining client
+processes once all client windows close or when interrupted with Ctrl+C.
 
 .PARAMETER Clients
 Number of game client windows to launch (positive integer, no upper limit). Defaults to 2.
@@ -65,27 +66,43 @@ if (-not (Test-Path $MatchmakerBin) -or -not (Test-Path $ClientBin)) {
     exit 1
 }
 
+$RunStamp = Get-Date -Format "yyyyMMdd_HHmmss"
+$LogDir = Join-Path $RootDir "logs\run_$RunStamp"
+New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+$MatchmakerLog = Join-Path $LogDir "matchmaker.log"
+
 $matchmakerProc = $null
 $clientProcs = @()
 
+function Stop-ProcessTree([System.Diagnostics.Process]$Proc) {
+    if ($null -ne $Proc -and -not $Proc.HasExited) {
+        & taskkill /PID $Proc.Id /T /F 2>$null | Out-Null
+    }
+}
+
 try {
+    Write-Host "[run_local_test] Logs directory: $LogDir"
     Write-Host "[run_local_test] Starting matchmaker on ${HostAddr}:${Port}..."
-    $matchmakerProc = Start-Process -FilePath $MatchmakerBin `
-        -ArgumentList @("--host=$HostAddr", "--port=$Port") `
+    $mmCmd = "/c `"`"$MatchmakerBin`" --host=$HostAddr --port=$Port > `"$MatchmakerLog`" 2>&1`""
+    $matchmakerProc = Start-Process -FilePath "cmd.exe" `
+        -ArgumentList $mmCmd `
         -WorkingDirectory $RootDir `
-        -NoNewWindow `
+        -WindowStyle Hidden `
         -PassThru
 
     Start-Sleep -Milliseconds 250
     if ($matchmakerProc.HasExited) {
-        throw "Matchmaker exited immediately with code $($matchmakerProc.ExitCode) (is port $Port already in use?)."
+        throw "Matchmaker exited immediately with code $($matchmakerProc.ExitCode) (is port $Port already in use?). See log: $MatchmakerLog"
     }
 
     Write-Host "[run_local_test] Launching $Clients client(s) connecting to ${HostAddr}:${Port}..."
     for ($i = 1; $i -le $Clients; $i++) {
-        $proc = Start-Process -FilePath $ClientBin `
-            -ArgumentList @("--host=$HostAddr", "--port=$Port") `
+        $clientLog = Join-Path $LogDir "client_$i.log"
+        $clientCmd = "/c `"`"$ClientBin`" --host=$HostAddr --port=$Port > `"$clientLog`" 2>&1`""
+        $proc = Start-Process -FilePath "cmd.exe" `
+            -ArgumentList $clientCmd `
             -WorkingDirectory $RootDir `
+            -WindowStyle Hidden `
             -PassThru
         $clientProcs += $proc
     }
@@ -97,13 +114,11 @@ try {
     }
 } finally {
     foreach ($proc in $clientProcs) {
-        if ($null -ne $proc -and -not $proc.HasExited) {
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-        }
+        Stop-ProcessTree $proc
     }
 
     if ($null -ne $matchmakerProc -and -not $matchmakerProc.HasExited) {
         Write-Host "[run_local_test] Stopping matchmaker (PID $($matchmakerProc.Id))..."
-        Stop-Process -Id $matchmakerProc.Id -Force -ErrorAction SilentlyContinue
+        Stop-ProcessTree $matchmakerProc
     }
 }

@@ -7,12 +7,31 @@ To test matchmaking, NAT probing, P2P handshakes, and lockstep gameplay on a sin
 
 Both scripts:
 
-1. Start `bin/matchmaker` listening on `127.0.0.1:<port>` (TCP matchmaking + UDP NAT probe on the same port).
-2. Verify the matchmaker stays alive (fails fast if the port is already in use).
-3. Launch `N` instances of `bin/distributed-systems` connected to `127.0.0.1:<port>`.
-4. Wait until all game client windows are closed — or until you press `Ctrl+C` — and then cleanly terminate the matchmaker and any remaining client processes.
+1. Create a timestamped log directory under `logs/run_YYYYMMDD_HHMMSS/` (gitignored).
+2. Start `bin/matchmaker` listening on `127.0.0.1:<port>` (TCP matchmaking + UDP NAT probe on the same port) and redirect its output to `matchmaker.log`.
+3. Verify the matchmaker stays alive (fails fast if the port is already in use).
+4. Launch `N` instances of `bin/distributed-systems` connected to `127.0.0.1:<port>`, redirecting each client's output to `client_1.log` .. `client_N.log`.
+5. Wait until all game client windows are closed — or until you press `Ctrl+C` — and then cleanly terminate the matchmaker and any remaining client processes.
 
 > **Note on `N`:** The client count `N` only requires a positive integer (`N >= 1`) and has **no upper limit**, so you can launch 2, 4, 8, or more clients as the game grows. (The current in-game lobby-size slider supports `MinLobbySize..MaxLobbySize` = `2..4` players until extended.)
+
+---
+
+## Logs
+
+Both the Linux and Windows scripts redirect `stdout` and `stderr` for every spawned process into automatically named files under `logs/` (which is listed in `.gitignore`):
+
+```text
+logs/
+  run_YYYYMMDD_HHMMSS/
+    matchmaker.log
+    client_1.log
+    client_2.log
+    ...
+    client_N.log
+```
+
+The script prints the exact run log directory on startup so you can inspect or `tail -f` individual process logs while testing.
 
 ---
 
@@ -109,5 +128,5 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_local_test.ps1 -Clients 4
 ## Troubleshooting
 
 - **Missing binaries error:** Run `nimble build` first, or pass `--build` (Linux) / `-Build` (Windows).
-- **Matchmaker exits immediately:** Another process is already bound to the selected port. Pass a different port (e.g., `2005`) or stop the existing `matchmaker` process.
+- **Matchmaker exits immediately:** Another process is already bound to the selected port. Check `matchmaker.log` in the printed log directory, pass a different port (e.g., `2005`), or stop the existing `matchmaker` process.
 - **Clients don't match automatically:** Clients start in the `Idle` state. In each window, pick the same **Lobby size** and click **Find game** to enter the same matchmaking bucket.
