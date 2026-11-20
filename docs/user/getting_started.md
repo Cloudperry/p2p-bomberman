@@ -6,6 +6,7 @@ This guide explains how to build and run the P2P Bomberman Base game client and 
 
 - **Nim >= 2.4.0** and **Nimble** (e.g., installed via `choosenim`)
 - On **Linux**, see [Linux Build & Runtime Dependencies](linux_dependencies.md) for required system packages (C/C++ toolchain, X11, and OpenGL libraries).
+- On **Windows**, see [Windows Build & Runtime Dependencies](windows_dependencies.md) for toolchain, OpenGL driver, and firewall notes.
 
 ## Building
 
