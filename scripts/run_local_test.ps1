@@ -66,7 +66,7 @@ if (-not (Test-Path $MatchmakerBin) -or -not (Test-Path $ClientBin)) {
     exit 1
 }
 
-$RunStamp = Get-Date -Format "yyyyMMdd_HHmmss"
+$RunStamp = Get-Date -Format "yyyyMMdd_HHMMSS"
 $LogDir = Join-Path $RootDir "logs\run_$RunStamp"
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 $MatchmakerLog = Join-Path $LogDir "matchmaker.log"
@@ -75,6 +75,11 @@ $matchmakerProc = $null
 $clientProcs = @()
 
 function Stop-ProcessTree([System.Diagnostics.Process]$Proc) {
+    # TODO: In Windows PowerShell 5.1 with `$ErrorActionPreference = "Stop"`,
+    # `& taskkill ... 2>$null` can throw a terminating error if the process exits
+    # between the `HasExited` check and `taskkill`, which could abort the `finally`
+    # cleanup loop before stopping `matchmaker.exe`. Temporarily lower
+    # `$ErrorActionPreference` or guard with `try { ... } catch {}`.
     if ($null -ne $Proc -and -not $Proc.HasExited) {
         & taskkill /PID $Proc.Id /T /F 2>$null | Out-Null
     }
