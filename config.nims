@@ -7,6 +7,11 @@
 when defined(release) or defined(danger):
   --opt:speed
   --define:lto
+
+# TODO: Linking imm32 on Windows (MinGW) should be handled upstream by imguin.
+when defined(windows) and not defined(vcc):
+  --passL:"-limm32"
+
 # begin Nimble config (version 2)
 when withDir(thisDir(), system.fileExists("nimble.paths")):
   include "nimble.paths"
