@@ -1,11 +1,12 @@
 ## Desktop game client with CLI configuration (`confutils`), keyboard input
-## (`Input`), Raylib rendering (`naylib` + `vmath`), and main loop driving
-## `GameNetworking` and `GameSimulation`.
+## (`Input`), Raylib rendering (`naylib` + `vmath`), Dear ImGui matchmaking UI
+## (`imguin` + `RlImGui`), and main loop driving `GameNetworking` and `GameSimulation`.
 
 import std/[strformat, tables]
 import pkg/raylib except Vec2, Vec3, Vec4, Ivec2, Ivec3, Ivec4
 import pkg/[confutils, vmath]
-import ./[GameSimulation, GameNetworking, Input, RaylibConverters]
+import pkg/imguin/[cimgui, simple]
+import ./[GameSimulation, GameNetworking, Input, RaylibConverters, RlImGui]
 
 const
   WindowWidth = 960
@@ -103,7 +104,7 @@ proc deinit(client: GameClientState) =
   client.net.close()
 
 proc update(client: GameClientState, dt: float) =
-  if client.net.phase == Playing:
+  if client.net.phase == Playing and not igGetIO().WantCaptureKeyboard:
     client.inputSystem.addRecordingInputReader(
       ButtonActions,
       proc(k: KeyboardKey): bool =
@@ -153,6 +154,58 @@ proc drawPlaying(client: GameClientState, winW, winH: int) =
     let tag = if p.id == client.net.leaderId: fmt"P{p.id}*" else: fmt"P{p.id}"
     drawText(tag, px + 4, py + 4, 16, RayWhite)
 
+proc drawMatchmakingUi(client: GameClientState, winW, winH: int) =
+  let
+    center = ImVec2_c(x: winW.cfloat * 0.5'f32, y: winH.cfloat * 0.5'f32)
+    pivot = ImVec2_c(x: 0.5'f32, y: 0.5'f32)
+    winFlags = (ord(ImGui_WindowFlags_AlwaysAutoResize) or ord(ImGui_WindowFlags_NoCollapse)).ImGuiWindowFlags
+  igSetNextWindowPos(center, ord(ImGui_Cond_Always).ImGuiCond, pivot)
+
+  if igBegin("Matchmaking", nil, winFlags):
+    let
+      serverInfo = fmt"Server: {client.net.serverHost}:{client.net.serverPort}"
+      udpInfo = fmt"Local UDP port: {client.net.peerSock.boundPort}"
+    igText("%s", serverInfo.cstring)
+    igText("%s", udpInfo.cstring)
+    igSeparator()
+    igSpacing()
+
+    case client.net.phase
+    of Idle:
+      igText("%s", "Status: Idle".cstring)
+      igSpacing()
+      if igButton("Find game", ImVec2_c(x: 220, y: 36)):
+        client.net.startMatchmaking()
+
+    of Searching:
+      let
+        elapsed = int(monotonicNowSec() - client.net.searchingSince)
+        connStatus =
+          if client.net.serverConn == nil or client.net.serverConn.closed:
+            "Reconnecting to matchmaker..."
+          else:
+            "Searching for match..."
+        probeStatus = if client.net.probeConfirmed: "Confirmed" else: "Probing..."
+        statusLine = fmt"Status: {connStatus} ({elapsed}s)"
+        probeLine = fmt"NAT probe: {probeStatus}"
+      igText("%s", statusLine.cstring)
+      igText("%s", probeLine.cstring)
+      igSpacing()
+      if igButton("Leave queue", ImVec2_c(x: 220, y: 36)):
+        client.net.leaveQueue()
+
+    of HolePunching:
+      let
+        readyCount = client.net.handshakedPeerCount()
+        noun = if client.net.peers.len == 1: "peer" else: "peers"
+        statusLine = fmt"Player {client.net.myId}: NAT hole punching & P2P handshake ({readyCount}/{client.net.peers.len} {noun} ready)..."
+      igText("%s", statusLine.cstring)
+
+    of Playing:
+      discard
+
+  igEnd()
+
 proc draw(client: GameClientState) =
   let
     winW = getScreenWidth().int
@@ -160,25 +213,13 @@ proc draw(client: GameClientState) =
     bgColor: ColorTuple = (24, 28, 34)
   clearBackground(bgColor)
 
-  case client.net.phase
-  of Searching:
-    let
-      elapsed = int(monotonicNowSec() - client.net.searchingSince)
-      status =
-        if client.net.serverConn == nil or client.net.serverConn.closed:
-          "Reconnecting to"
-        else:
-          "Searching for match at"
-      msg = fmt"{status} {client.net.serverHost}:{client.net.serverPort} (local UDP :{client.net.peerSock.boundPort}, {elapsed}s)..."
-    drawText(msg, 40, winH div 2 - 12, 22, RayWhite)
-  of HolePunching:
-    let
-      readyCount = client.net.handshakedPeerCount()
-      noun = if client.net.peers.len == 1: "peer" else: "peers"
-      msg = fmt"Player {client.net.myId}: NAT hole punching & P2P handshake ({readyCount}/{client.net.peers.len} {noun} ready)..."
-    drawText(msg, 40, winH div 2 - 12, 22, RayWhite)
-  of Playing:
+  if client.net.phase == Playing:
     client.drawPlaying(winW, winH)
+
+  rlImGuiBegin()
+  if client.net.phase != Playing:
+    client.drawMatchmakingUi(winW, winH)
+  rlImGuiEnd()
 
 proc main() =
   let cfg = GameConfig.load(copyrightBanner = WindowTitle)
@@ -187,6 +228,11 @@ proc main() =
   defer:
     closeWindow()
   setTargetFPS(60)
+
+  rlImGuiSetup(true)
+  defer:
+    rlImGuiShutdown()
+  igGetIO().IniFilename = nil
 
   var client = initGameClient(cfg.host, cfg.port, cfg.probePort, cfg.p2pPort)
   defer:

@@ -18,6 +18,7 @@ const
 
 type
   NetPhase* = enum
+    Idle
     Searching
     HolePunching
     Playing
@@ -46,7 +47,7 @@ type
     lastKeepAliveSent: float
     lastConnectAttempt: float
     probeToken: uint64
-    probeConfirmed: bool
+    probeConfirmed*: bool
     lastProbeSent: float
     lastP2pKeepAlive: float
 
@@ -129,27 +130,54 @@ proc initGameNet*(
   port: int,
   probePort = 0,
   p2pPort = 0,
-  nowSec = monotonicNowSec(),
 ): GameNet =
-  ## Initializes the P2P UDP socket and queues at the matchmaker.
+  ## Initializes the P2P UDP socket and matchmaker target in the `Idle` phase.
   let
     peerSock = initPeerSocket(port = p2pPort)
     resolvedIp = resolveIpv4(host)
     actualProbePort = if probePort > 0: probePort else: port
     seed = getMonoTime().ticks xor int64(peerSock.boundPort)
   result = GameNet(
-    phase: Searching,
+    phase: Idle,
     rng: initRand(seed),
     serverHost: host,
     serverIp: resolvedIp,
     serverPort: port,
     probePort: actualProbePort,
-    searchingSince: nowSec,
     peerSock: peerSock,
   )
-  result.connectAndQueue(nowSec)
-  info "Queued at matchmaker", topics = "mm", host, tcp = fmt"{resolvedIp}:{port}",
+  info "Network initialized", topics = "mm", host, tcp = fmt"{resolvedIp}:{port}",
     udpProbePort = actualProbePort, localUdpPort = result.peerSock.boundPort
+
+proc startMatchmaking*(net: var GameNet, nowSec = monotonicNowSec()) =
+  ## Transitions from `Idle` to `Searching`, connects to the matchmaker, and enters the queue.
+  if net.phase != Idle:
+    return
+  net.phase = Searching
+  net.searchingSince = nowSec
+  net.readySent = false
+  net.peers.clear()
+  net.connectAndQueue(nowSec)
+  info "Queued at matchmaker", topics = "mm", host = net.serverHost,
+    tcp = fmt"{net.serverIp}:{net.serverPort}",
+    udpProbePort = net.probePort, localUdpPort = net.peerSock.boundPort
+
+proc leaveQueue*(net: var GameNet) =
+  ## Leaves the matchmaking queue while `Searching`, closes the matchmaker TCP connection,
+  ## and returns to `Idle`.
+  if net.phase != Searching:
+    return
+  if net.serverConn != nil:
+    if not net.serverConn.closed:
+      net.serverConn.sendMsg(LeaveQueue())
+    net.serverConn.close()
+    net.serverConn = nil
+  net.probeConfirmed = false
+  net.probeToken = 0
+  net.readySent = false
+  net.phase = Idle
+  info "Left matchmaking queue", topics = "mm", host = net.serverHost,
+    tcp = fmt"{net.serverIp}:{net.serverPort}"
 
 proc close*(net: var GameNet) =
   ## Closes both the P2P UDP socket and the matchmaker TCP connection if open.
@@ -444,6 +472,8 @@ proc updateNetwork*(
   ## Polls UDP P2P packets and advances matchmaking, hole punching, or lockstep simulation ticks.
   net.handlePeerPackets(sim, nowSec)
   case net.phase
+  of Idle:
+    discard
   of Searching:
     net.updateMatchmaking(sim, nowSec)
   of HolePunching:
