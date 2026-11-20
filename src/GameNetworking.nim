@@ -5,7 +5,7 @@ import std/[math, monotimes, random, sequtils, strformat, strutils, tables]
 import pkg/[chronicles, vmath]
 import ./[NetCommon, MatchmakerProtocol, PeerProtocol, GameSimulation]
 
-export monotonicNowSec
+export monotonicNowSec, MinLobbySize, MaxLobbySize
 
 const
   KeepAliveInterval* = 4.0
@@ -50,6 +50,7 @@ type
     probeConfirmed*: bool
     lastProbeSent: float
     lastP2pKeepAlive: float
+    lobbySize*: int
 
     # P2P raw UDP (PeerProtocol)
     peerSock*: PeerSocket
@@ -115,6 +116,7 @@ proc connectAndQueue*(net: var GameNet, nowSec: float) =
     net.serverConn = connectTcpMatchmaker(net.serverIp, net.serverPort)
     let localHost = net.serverConn.localHostIp()
     net.serverConn.sendMsg(FindGame(
+      lobbySize: net.lobbySize.uint8,
       localHost: localHost,
       localPort: net.peerSock.boundPort,
       probeToken: net.probeToken,
@@ -144,15 +146,21 @@ proc initGameNet*(
     serverIp: resolvedIp,
     serverPort: port,
     probePort: actualProbePort,
+    lobbySize: MinLobbySize,
     peerSock: peerSock,
   )
   info "Network initialized", topics = "mm", host, tcp = fmt"{resolvedIp}:{port}",
     udpProbePort = actualProbePort, localUdpPort = result.peerSock.boundPort
 
-proc startMatchmaking*(net: var GameNet, nowSec = monotonicNowSec()) =
+proc startMatchmaking*(
+  net: var GameNet,
+  lobbySize = MinLobbySize,
+  nowSec = monotonicNowSec(),
+) =
   ## Transitions from `Idle` to `Searching`, connects to the matchmaker, and enters the queue.
   if net.phase != Idle:
     return
+  net.lobbySize = clamp(lobbySize, MinLobbySize, MaxLobbySize)
   net.phase = Searching
   net.searchingSince = nowSec
   net.readySent = false
@@ -160,7 +168,8 @@ proc startMatchmaking*(net: var GameNet, nowSec = monotonicNowSec()) =
   net.connectAndQueue(nowSec)
   info "Queued at matchmaker", topics = "mm", host = net.serverHost,
     tcp = fmt"{net.serverIp}:{net.serverPort}",
-    udpProbePort = net.probePort, localUdpPort = net.peerSock.boundPort
+    udpProbePort = net.probePort, localUdpPort = net.peerSock.boundPort,
+    lobbySize = net.lobbySize
 
 proc leaveQueue*(net: var GameNet) =
   ## Leaves the matchmaking queue while `Searching`, closes the matchmaker TCP connection,

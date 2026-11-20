@@ -17,6 +17,8 @@ logScope:
 const
   MaxTcpFrameBytes* = 65_536
   MaxProbePacketBytes* = 256
+  MinLobbySize* = 2
+  MaxLobbySize* = 4
 
 type
   MatchmakerMsg* = object ## Client-matchmaker TCP sum-type messages.
@@ -25,6 +27,7 @@ type
       localHost*: string
       localPort*: int
       probeToken*: uint64
+      lobbySize*: uint8
     of LeaveQueue, KeepAlive, StartHolePunch:
       discard
     of ProbeAck:

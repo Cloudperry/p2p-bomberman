@@ -60,6 +60,7 @@ type
   GameClientState = ref object
     sim: GameSim
     net: GameNet
+    selectedLobbySize: cint
     pendingMove: IVec2
     actions: Actions[ActionNames]
     inputSystem: ReplaySystem[ActionNames]
@@ -95,6 +96,7 @@ proc makeActions(client: GameClientState): Actions[ActionNames] =
 proc initGameClient(host: string, port: int, probePort: int, p2pPort: int): GameClientState =
   result = GameClientState(
     net: initGameNet(host, port, probePort, p2pPort),
+    selectedLobbySize: MinLobbySize.cint,
   )
   result.actions = makeActions(result)
   result.inputSystem = InputOnly(actions: result.actions)
@@ -174,8 +176,18 @@ proc drawMatchmakingUi(client: GameClientState, winW, winH: int) =
     of Idle:
       igText("%s", "Status: Idle".cstring)
       igSpacing()
+      igSetNextItemWidth(220)
+      igSliderInt(
+        "Lobby size",
+        addr client.selectedLobbySize,
+        MinLobbySize.cint,
+        MaxLobbySize.cint,
+        "%d players",
+        ord(ImGui_SliderFlags_AlwaysClamp).ImGuiSliderFlags,
+      )
+      igSpacing()
       if igButton("Find game", ImVec2_c(x: 220, y: 36)):
-        client.net.startMatchmaking()
+        client.net.startMatchmaking(client.selectedLobbySize.int)
 
     of Searching:
       let
@@ -187,8 +199,10 @@ proc drawMatchmakingUi(client: GameClientState, winW, winH: int) =
             "Searching for match..."
         probeStatus = if client.net.probeConfirmed: "Confirmed" else: "Probing..."
         statusLine = fmt"Status: {connStatus} ({elapsed}s)"
+        lobbyLine = fmt"Lobby size: {client.net.lobbySize} players"
         probeLine = fmt"NAT probe: {probeStatus}"
       igText("%s", statusLine.cstring)
+      igText("%s", lobbyLine.cstring)
       igText("%s", probeLine.cstring)
       igSpacing()
       if igButton("Leave queue", ImVec2_c(x: 220, y: 36)):
