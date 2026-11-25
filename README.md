@@ -62,6 +62,7 @@ Use `--help` on either binary to see all CLI options.
 ### User Documentation (`docs/user/`)
 - [Getting Started](docs/user/getting_started.md) — Building, CLI options, matchmaking UI, and controls
 - [Linux Build & Runtime Dependencies](docs/user/linux_dependencies.md) — Required Linux system packages and runtime libraries
+- [Windows Build & Runtime Dependencies](docs/user/windows_dependencies.md) — Required Windows toolchain, runtime DLLs, and GPU/firewall notes
 
 ### Developer & Planning Documentation (`docs/dev/`)
 - [Local Testing Scripts](docs/dev/local_testing.md) — Running local multi-client tests on Linux and Windows

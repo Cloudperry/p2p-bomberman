@@ -252,6 +252,11 @@ proc main() =
   defer:
     client.deinit()
 
+  # TODO: On Windows, dragging the title bar or resizing the window enters Win32's
+  # modal move/size loop and pauses `windowShouldClose()` until released. Because
+  # `GameNetworking` runs on the UI thread, holding a drag/resize past
+  # `TickFallbackTimeout` stalls lockstep input delivery and causes desync. Move
+  # networking/simulation off the UI thread (or decouple tick pumping) later.
   while not windowShouldClose():
     client.update(getFrameTime().float)
     drawing:

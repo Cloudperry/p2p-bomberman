@@ -2,10 +2,6 @@
 ## raw UDP NAT endpoint discovery using Nim 2.4 sum types.
 
 import std/[nativesockets, net, oserrors, strformat]
-when defined(windows):
-  import std/winlean
-else:
-  import std/posix
 import pkg/[chronicles, flatty, flatty/binny]
 import ./NetCommon
 
@@ -66,22 +62,24 @@ proc encode*(msg: MatchmakerMsg): string =
   result.addUint32(payload.len.uint32)
   result.add(payload)
 
-proc isWouldBlock(err: OSErrorCode): bool =
-  when defined(windows):
-    err.int == WSAEWOULDBLOCK
-  else:
-    err.int == EAGAIN or err.int == EWOULDBLOCK
-
 proc newTcpListenSocket*(host: string, port: int): Socket =
   ## Creates, binds, and listens on a non-blocking TCP server socket.
   result = newSocket(Domain.AF_INET, SockType.SOCK_STREAM, Protocol.IPPROTO_TCP, buffered = false)
-  result.setSockOpt(OptReuseAddr, true)
+  # On POSIX, `SO_REUSEADDR` allows rebinding ports in `TIME_WAIT` while preventing
+  # duplicate live listeners. On Windows, `SO_REUSEADDR` allows a second process to
+  # bind an already-active TCP port, while `TIME_WAIT` rebinding already works without it.
+  when not defined(windows):
+    result.setSockOpt(OptReuseAddr, true)
   result.getFd().setBlocking(false)
   result.bindAddr(Port(port), host)
   result.listen()
 
 proc connectTcpMatchmaker*(host: string, port: int, connId = 1'u32): TcpMatchConn =
   ## Connects a TCP socket to the matchmaker and switches it to non-blocking mode.
+  # TODO: `sock.connect` is blocking on the main UI thread. On Windows, connecting to a
+  # closed localhost port retries SYN and blocks for ~2s (and ~21s for an unreachable
+  # remote host), freezing the Raylib/ImGui window during reconnects. Switch to a
+  # non-blocking connect (with readiness polling) or run networking off the UI thread.
   let sock = newSocket(
     Domain.AF_INET, SockType.SOCK_STREAM, Protocol.IPPROTO_TCP, buffered = false
   )
@@ -117,6 +115,12 @@ proc close*(conn: TcpMatchConn) =
 
 proc acceptClient*(listenSock: Socket, nextId: var uint32): TcpMatchConn =
   ## Accepts a pending TCP client if available; returns `nil` when none is queued.
+  # Check readiness before `acceptAddr` to avoid throwing on every idle tick and
+  # to work around Nim's `nativesockets.accept` clobbering `WSAEWOULDBLOCK` with
+  # `WSAENOTSOCK` on Windows when `inheritable = false`.
+  var readFds = @[listenSock.getFd()]
+  if selectRead(readFds, 0) <= 0:
+    return nil
   var
     clientSock: Socket
     remoteHost = ""
@@ -134,7 +138,10 @@ proc acceptClient*(listenSock: Socket, nextId: var uint32): TcpMatchConn =
       remoteHost: remoteHost,
       remotePort: remotePort.int,
     )
-  except OSError:
+  except OSError as e:
+    let err = e.errorCode.OSErrorCode
+    if not isWouldBlock(err) and not isInterrupted(err):
+      warn "TCP accept failed", errCode = e.errorCode, err = e.msg
     result = nil
 
 proc sendMsg*(conn: TcpMatchConn, msg: MatchmakerMsg): bool {.discardable.} =
@@ -142,44 +149,40 @@ proc sendMsg*(conn: TcpMatchConn, msg: MatchmakerMsg): bool {.discardable.} =
   if conn == nil or conn.closed or conn.socket == nil:
     return false
   let frame = msg.encode()
-  var sentTotal = 0
-  while sentTotal < frame.len:
-    try:
-      let n = conn.socket.send(addr frame[sentTotal], frame.len - sentTotal)
-      if n <= 0:
-        conn.close()
-        return false
-      sentTotal += n
-    except OSError:
-      let err = osLastError()
-      if isWouldBlock(err):
-        # Note: Partial writes are not buffered in a TX queue. With the current
-        # matchmaker messages (< 1 KB total over a connection's lifetime vs
-        # 16-128 KB OS send buffers), this is not hit in practice. If `TcpMatchConn`
-        # is later reused for large or high-throughput traffic, buffer the unsent
-        # tail (or close `conn` on partial write) to avoid corrupting TCP framing.
-        break
-      conn.close()
-      return false
-  result = sentTotal == frame.len
+  try:
+    # `flags = {}` disables `SafeDisconn` so peer disconnects (`WSAECONNRESET`/
+    # `WSAECONNABORTED` on Windows, `ECONNRESET`/`EPIPE` on POSIX) raise `OSError`
+    # and mark `conn` closed. High-level `send` internally retries `EINTR`/`EAGAIN`/
+    # `EWOULDBLOCK` and `WSAEINTR`/`WSAEWOULDBLOCK` up to `maxRetries`.
+    # TODO: If `TcpMatchConn` is later reused for large or high-throughput traffic,
+    # buffer unsent bytes in a per-connection TX queue instead of relying on `send`'s
+    # retry loop and closing `conn` if the OS send buffer stays full.
+    conn.socket.send(frame, flags = {})
+    result = true
+  except OSError:
+    conn.close()
+    result = false
 
 proc pollMsgs*(conn: TcpMatchConn): seq[MatchmakerMsg] =
   ## Reads available bytes from `conn` and returns all complete `MatchmakerMsg` frames.
   ## Invalid or malformed frames are logged and rejected.
   if conn == nil or conn.closed or conn.socket == nil:
     return
-  var chunk = newString(4096)
+  var chunk = newStringOfCap(4096)
   while true:
     try:
-      let n = conn.socket.recv(addr chunk[0], chunk.len)
+      # `flags = {}` disables `SafeDisconn` so abrupt peer resets (`WSAECONNRESET`/
+      # `WSAECONNABORTED`/`WSAENETRESET` on Windows, `ECONNRESET`/`EPIPE` on POSIX)
+      # raise `OSError` with `e.errorCode` rather than returning `-1`.
+      let n = conn.socket.recv(chunk, 4096, flags = {})
       if n == 0:
         conn.close()
         break
-      if n < 0:
-        break
-      conn.rxBuf.add(chunk[0 ..< n])
-    except OSError:
-      let err = osLastError()
+      conn.rxBuf.add(chunk)
+    except OSError as e:
+      let err = e.errorCode.OSErrorCode
+      if isInterrupted(err):
+        continue
       if not isWouldBlock(err):
         conn.close()
       break

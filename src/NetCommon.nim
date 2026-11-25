@@ -1,7 +1,11 @@
 ## Shared UDP endpoint types, IPv4 resolution, and non-blocking UDP socket
 ## send/poll helpers used by both `MatchmakerProtocol` and `PeerProtocol`.
 
-import std/[monotimes, nativesockets, net, strformat, times]
+import std/[monotimes, nativesockets, net, oserrors, strformat, times]
+when defined(windows):
+  import std/winlean
+else:
+  import std/posix
 import pkg/[chronicles, flatty]
 
 export Socket, close, FlattyError
@@ -11,6 +15,11 @@ logScope:
 
 let monoStart = getMonoTime()
 var flattyGuardInitialized {.threadvar.}: bool
+
+when defined(windows):
+  const
+    SioUdpConnReset = cast[DWORD](0x9800000C'u32) # _WSAIOW(IOC_VENDOR, 12)
+    WsaEMsgSize = 10040'i32
 
 type
   EndpointAddr* = object ## Host and UDP port endpoint.
@@ -25,6 +34,49 @@ type
   ReceivedUdpPacket*[M] = object ## Decoded UDP datagram paired with its sender address.
     sender*: EndpointAddr
     msg*: M
+
+proc isWouldBlock*(err: OSErrorCode): bool =
+  ## Returns true when `err` indicates a non-blocking socket operation would block.
+  when defined(windows):
+    err.int32 == WSAEWOULDBLOCK
+  else:
+    err.int32 == EAGAIN or err.int32 == EWOULDBLOCK
+
+proc isInterrupted*(err: OSErrorCode): bool =
+  ## Returns true when `err` indicates an interrupted system call (`EINTR`/`WSAEINTR`).
+  when defined(windows):
+    err.int32 == WSAEINTR
+  else:
+    err.int32 == EINTR
+
+proc isTransientUdpRecvError(err: OSErrorCode): bool =
+  ## Returns true for per-datagram UDP errors that should not abort polling healthy peers.
+  when defined(windows):
+    err.int32 == WSAEINTR or
+      err.int32 == WSAECONNRESET or
+      err.int32 == WSAENETRESET or
+      err.int32 == WsaEMsgSize
+  else:
+    err.int32 == EINTR
+
+when defined(windows):
+  proc disableUdpConnReset(fd: SocketHandle) =
+    ## Suppresses Winsock reporting ICMP Port Unreachable as `WSAECONNRESET` (10054)
+    ## on subsequent `recvFrom` calls for UDP sockets.
+    var
+      newBehavior: WINBOOL = 0
+      bytesReturned: DWORD = 0
+    discard WSAIoctl(
+      fd,
+      SioUdpConnReset,
+      addr newBehavior,
+      DWORD(sizeof(newBehavior)),
+      nil,
+      0,
+      addr bytesReturned,
+      nil,
+      nil,
+    )
 
 proc monotonicNowSec*(): float =
   ## Returns monotonic elapsed seconds since process start for timers and RTT.
@@ -84,11 +136,16 @@ proc logInvalidUdpPacket(
   else:
     error "Rejected invalid UDP packet", msgType, sender, bytes, err
 
+proc logUdpRecvError(msgType: string, errCode: int32, err: string) =
+  warn "UDP recvFrom failed", msgType, errCode, err
+
 proc newNonBlockingUdpSocket*(host = "0.0.0.0", port = 0): Socket =
   ## Opens and binds a non-blocking IPv4 UDP socket. Uses an ephemeral port if `port == 0`.
   result = newSocket(
     Domain.AF_INET, SockType.SOCK_DGRAM, Protocol.IPPROTO_UDP, buffered = false
   )
+  when defined(windows):
+    disableUdpConnReset(result.getFd())
   result.getFd().setBlocking(false)
   result.bindAddr(Port(port), host)
 
@@ -123,5 +180,10 @@ proc pollUdpPackets*[M](sock: Socket, maxPacketBytes: int): seq[ReceivedUdpPacke
         logInvalidUdpPacket($M, sender, buf.len, e.msg, truncated = false)
       except Defect as d:
         logInvalidUdpPacket($M, sender, buf.len, d.msg, truncated = true)
-    except OSError:
+    except OSError as e:
+      let err = e.errorCode.OSErrorCode
+      if isTransientUdpRecvError(err):
+        continue
+      if not isWouldBlock(err):
+        logUdpRecvError($M, e.errorCode, e.msg)
       break
