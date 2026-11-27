@@ -2,7 +2,12 @@
 ## to use `vmath` vectors and Nim 2.4 sum types.
 
 import std/[monotimes, streams, strformat, tables, times]
-import pkg/[flatty, vmath]
+import pkg/vmath
+import ./CompactFlatty
+
+# Re-export `toFlatty`/`fromFlatty` so callers instantiating generic replay and
+# state-storage procs always resolve the compact enum overloads.
+export toFlatty, fromFlatty
 
 const replayBufSize = 1024
 

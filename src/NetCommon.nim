@@ -6,9 +6,13 @@ when defined(windows):
   import std/winlean
 else:
   import std/posix
-import pkg/[chronicles, flatty]
+import pkg/chronicles
+import ./CompactFlatty
 
-export Socket, close, FlattyError
+# Re-export `toFlatty`/`fromFlatty` so call sites instantiating generic helpers
+# (`sendUdpPacket`, `decodeFlattyExact`, `pollUdpPackets`) always resolve the
+# compact enum overloads from `CompactFlatty`.
+export Socket, close, FlattyError, toFlatty, fromFlatty
 
 logScope:
   topics = "net"

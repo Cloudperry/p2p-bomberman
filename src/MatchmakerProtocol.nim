@@ -2,8 +2,8 @@
 ## raw UDP NAT endpoint discovery using Nim 2.4 sum types.
 
 import std/[nativesockets, net, oserrors, strformat]
-import pkg/[chronicles, flatty, flatty/binny]
-import ./NetCommon
+import pkg/[chronicles, flatty/binny]
+import ./[CompactFlatty, NetCommon]
 
 export NetCommon
 

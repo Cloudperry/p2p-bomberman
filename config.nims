@@ -1,5 +1,7 @@
+when not defined(cpu64):
+  {.error: "This project requires a 64-bit target (sizeof(int) == 8).".}
+
 --mm:orc
---define:flatty64
 --define:nimPreviewDotLikeOps
 --define:nimPreviewFloatRoundtrip
 --define:nimStrictDelete
