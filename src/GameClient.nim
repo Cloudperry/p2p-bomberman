@@ -63,10 +63,9 @@ type
     selectedLobbySize: cint
     pendingMove: IVec2
     actions: Actions[ActionNames]
-    inputSystem: ReplaySystem[ActionNames]
 
 const
-  ButtonActions: InputsToActions[ActionNames, KeyboardKey] = {
+  buttonActions: InputsToActions[ActionNames, KeyboardKey] = {
     KeyboardKey.W: MoveUp,
     KeyboardKey.Up: MoveUp,
     KeyboardKey.S: MoveDown,
@@ -99,21 +98,16 @@ proc initGameClient(host: string, port: int, probePort: int, p2pPort: int): Game
     selectedLobbySize: MinLobbySize.cint,
   )
   result.actions = makeActions(result)
-  result.inputSystem = InputOnly(actions: result.actions)
 
 proc deinit(client: GameClientState) =
-  client.inputSystem.deinit()
   client.net.close()
 
 proc update(client: GameClientState, dt: float) =
   if client.net.phase == Playing and not igGetIO().WantCaptureKeyboard:
-    client.inputSystem.addRecordingInputReader(
-      ButtonActions,
+    let inputs = client.actions.readInputsAndStoreActions(
+      buttonActions,
       proc(k: KeyboardKey): bool =
         isKeyPressed(k),
-      client.sim.simTick,
-      dt,
-      false,
     )
   client.net.updateNetwork(client.sim, client.pendingMove, dt)
 
