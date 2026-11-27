@@ -1,26 +1,20 @@
+# Ignore extensionless files (Linux binaries), while keeping directories and files with extensions
+*
+!*/
+!*.*
+
 # Build artifacts and binaries
 bin/
-nimcache/
 *.exe
-*.out
-*.o
-*.a
-*.so
-*.dll
-*.dylib
 
 # Generated docs, coverage, and local test logs
 docs/generated/
-docs/coverage/
-htmldocs/
-coverage/
-lcov.info
 logs/
 
 # Nimble local files
 nimble.paths
+nimble.develop
+nimbledeps/
 
 # Editor-generated root skills directory (Zed)
 /skills/
-nimble.develop
-nimbledeps
