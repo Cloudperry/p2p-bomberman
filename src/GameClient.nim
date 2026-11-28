@@ -109,7 +109,25 @@ proc update(client: var GameClientState, dt: float) =
         isKeyPressed(k),
     )
     actions.play(client.pendingMove, inputs)
-  client.net.updateNetwork(client.sim, client.pendingMove, dt)
+
+  for event in client.net.updateNetwork(
+    client.sim.simTick,
+    client.sim.currentChecksum(),
+    client.pendingMove,
+    dt,
+  ):
+    case event
+    of MatchStarted(playerIds):
+      client.sim.initSimulation(playerIds)
+      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+    of StateSynced(syncedSim):
+      client.sim = syncedSim
+      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+    of SyncRequested:
+      client.net.broadcastSyncState(client.sim)
+    of TickReady(inputsForTick):
+      client.sim.stepTick(inputsForTick)
+      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
 
 proc drawPlaying(client: GameClientState, winW, winH: int) =
   let
