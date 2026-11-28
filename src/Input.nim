@@ -75,10 +75,11 @@ proc wrapInput[T](val: T): ActionArgs =
 func shouldTrigger[Ctx](action: Action[Ctx], args: ActionArgs): bool =
   if not action.runOnlyWhenNonZero:
     return true
-  case args
-  of BoolInput(v): v != bool.default
-  of FloatInput(v): v != float.default
-  of Vector2Input(v): v != Vec2.default
+  else:
+    return case args
+    of BoolInput(v): v != bool.default
+    of FloatInput(v): v != float.default
+    of Vector2Input(v): v != Vec2.default
 
 proc run[Ctx](action: Action[Ctx], ctx: var Ctx, args: ActionArgs): bool =
   if not action.shouldTrigger(args):

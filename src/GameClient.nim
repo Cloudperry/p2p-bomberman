@@ -100,6 +100,7 @@ proc deinit(client: var GameClientState) =
   client.net.close()
 
 proc update(client: var GameClientState, dt: float) =
+  # Collect inputs if in game
   if client.net.phase == Playing and not igGetIO().WantCaptureKeyboard:
     var inputs: TickInputs[ActionNames]
     actions.mapInputsToActionsAndStore(
@@ -110,6 +111,7 @@ proc update(client: var GameClientState, dt: float) =
     )
     actions.play(client.pendingMove, inputs)
 
+  # Run networking and react to events from peers
   for event in client.net.updateNetwork(
     client.sim.simTick,
     client.sim.currentChecksum(),
@@ -121,11 +123,13 @@ proc update(client: var GameClientState, dt: float) =
       client.sim.initSimulation(playerIds)
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
     of StateSynced(syncedSim):
+      # Set game state to state received from leader
       client.sim = syncedSim
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
     of SyncRequested:
       client.net.broadcastSyncState(client.sim)
     of TickReady(inputsForTick):
+      # Run game simulation based on own inputs and inputs from other clients
       client.sim.stepTick(inputsForTick)
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
 
