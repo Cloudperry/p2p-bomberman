@@ -22,6 +22,6 @@ iterator range*[N, T](b: CircularBuffer[N, T], iStart, iEnd: Natural): T =
 
 proc getOrderedCopy*[N, T](b: CircularBuffer[N, T]): array[N, T] =
   var i = 0
-  for item in b.range(b.i, b.lastWrittenI):
+  for item in b.range(b.nextWriteI, b.lastWrittenI):
     result[i] = item
     i.inc

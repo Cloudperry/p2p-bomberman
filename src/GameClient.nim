@@ -57,12 +57,11 @@ type
     MoveLeft
     MoveRight
 
-  GameClientState = ref object
+  GameClientState = object
     sim: GameSim
     net: GameNet
     selectedLobbySize: cint
     pendingMove: IVec2
-    actions: Actions[ActionNames]
 
 const
   buttonActions: InputsToActions[ActionNames, KeyboardKey] = {
@@ -76,39 +75,40 @@ const
     KeyboardKey.Right: MoveRight,
   }.toTable
 
-proc makeActions(client: GameClientState): Actions[ActionNames] =
-  {
-    MoveUp: BoolAction(boolFn: proc(pressed: bool) =
-      if pressed: client.pendingMove = ivec2(0, -1)
-    ),
-    MoveDown: BoolAction(boolFn: proc(pressed: bool) =
-      if pressed: client.pendingMove = ivec2(0, 1)
-    ),
-    MoveLeft: BoolAction(boolFn: proc(pressed: bool) =
-      if pressed: client.pendingMove = ivec2(-1, 0)
-    ),
-    MoveRight: BoolAction(boolFn: proc(pressed: bool) =
-      if pressed: client.pendingMove = ivec2(1, 0)
-    ),
+  actions: Actions[ActionNames, IVec2] = {
+    MoveUp: Action[IVec2](BoolAction(boolFn: proc(move: var IVec2, pressed: bool) =
+      if pressed: move = ivec2(0, -1)
+    )),
+    MoveDown: Action[IVec2](BoolAction(boolFn: proc(move: var IVec2, pressed: bool) =
+      if pressed: move = ivec2(0, 1)
+    )),
+    MoveLeft: Action[IVec2](BoolAction(boolFn: proc(move: var IVec2, pressed: bool) =
+      if pressed: move = ivec2(-1, 0)
+    )),
+    MoveRight: Action[IVec2](BoolAction(boolFn: proc(move: var IVec2, pressed: bool) =
+      if pressed: move = ivec2(1, 0)
+    )),
   }.toTable
 
 proc initGameClient(host: string, port: int, probePort: int, p2pPort: int): GameClientState =
-  result = GameClientState(
+  GameClientState(
     net: initGameNet(host, port, probePort, p2pPort),
     selectedLobbySize: MinLobbySize.cint,
   )
-  result.actions = makeActions(result)
 
-proc deinit(client: GameClientState) =
+proc deinit(client: var GameClientState) =
   client.net.close()
 
-proc update(client: GameClientState, dt: float) =
+proc update(client: var GameClientState, dt: float) =
   if client.net.phase == Playing and not igGetIO().WantCaptureKeyboard:
-    let inputs = client.actions.readInputsAndStoreActions(
+    var inputs: TickInputs[ActionNames]
+    actions.mapInputsToActionsAndStore(
+      inputs,
       buttonActions,
       proc(k: KeyboardKey): bool =
         isKeyPressed(k),
     )
+    actions.play(client.pendingMove, inputs)
   client.net.updateNetwork(client.sim, client.pendingMove, dt)
 
 proc drawPlaying(client: GameClientState, winW, winH: int) =
@@ -150,7 +150,7 @@ proc drawPlaying(client: GameClientState, winW, winH: int) =
     let tag = if p.id == client.net.leaderId: fmt"P{p.id}*" else: fmt"P{p.id}"
     drawText(tag, px + 4, py + 4, 16, RayWhite)
 
-proc drawMatchmakingUi(client: GameClientState, winW, winH: int) =
+proc drawMatchmakingUi(client: var GameClientState, winW, winH: int) =
   let
     center = ImVec2_c(x: winW.cfloat * 0.5'f32, y: winH.cfloat * 0.5'f32)
     pivot = ImVec2_c(x: 0.5'f32, y: 0.5'f32)
@@ -214,7 +214,7 @@ proc drawMatchmakingUi(client: GameClientState, winW, winH: int) =
 
   igEnd()
 
-proc draw(client: GameClientState) =
+proc draw(client: var GameClientState) =
   let
     winW = getScreenWidth().int
     winH = getScreenHeight().int
