@@ -2,8 +2,7 @@
 ## grid-based gameplay synchronization using Nim 2.4 sum types.
 
 import std/net
-import pkg/vmath
-import ./[NetCommon, GameSimulation]
+import ./[NetCommon, Input, GameSimulation]
 
 export NetCommon
 
@@ -20,8 +19,8 @@ type
       ack*: bool
       timestamp*: float
     of PeerInput:
-      tick*: uint64
-      moveDir*: IVec2
+      lastTick*: uint64
+      inputs*: TickInputs[ActionNames]
       stateChecksum*: uint64
     of SyncState:
       sim*: GameSim

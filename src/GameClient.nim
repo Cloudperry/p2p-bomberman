@@ -16,6 +16,7 @@ const
   DefaultServerPort = 1999
   DefaultProbePort = 0
   DefaultP2pPort = 0
+  LocalInputHistorySize = 1024 ## ~82s at 12.5 Hz, sized for future batched replay disk writes.
 
   PlayerColors: array[4, ColorTuple] = [
     (66, 158, 245),
@@ -51,17 +52,11 @@ type
       desc: "Local UDP port for P2P gameplay (0 = system chosen)"
     .}: int
 
-  ActionNames = enum
-    MoveUp
-    MoveDown
-    MoveLeft
-    MoveRight
-
   GameClientState = object
     sim: GameSim
     net: GameNet
     selectedLobbySize: cint
-    pendingMove: IVec2
+    inputHistory: ReplayBuffer[LocalInputHistorySize, ActionNames]
 
 const
   buttonActions: InputsToActions[ActionNames, KeyboardKey] = {
@@ -75,21 +70,6 @@ const
     KeyboardKey.Right: MoveRight,
   }.toTable
 
-  actions: Actions[ActionNames, IVec2] = {
-    MoveUp: Action[IVec2](BoolAction(boolFn: proc(move: var IVec2, pressed: bool) =
-      if pressed: move = ivec2(0, -1)
-    )),
-    MoveDown: Action[IVec2](BoolAction(boolFn: proc(move: var IVec2, pressed: bool) =
-      if pressed: move = ivec2(0, 1)
-    )),
-    MoveLeft: Action[IVec2](BoolAction(boolFn: proc(move: var IVec2, pressed: bool) =
-      if pressed: move = ivec2(-1, 0)
-    )),
-    MoveRight: Action[IVec2](BoolAction(boolFn: proc(move: var IVec2, pressed: bool) =
-      if pressed: move = ivec2(1, 0)
-    )),
-  }.toTable
-
 proc initGameClient(host: string, port: int, probePort: int, p2pPort: int): GameClientState =
   GameClientState(
     net: initGameNet(host, port, probePort, p2pPort),
@@ -100,26 +80,27 @@ proc deinit(client: var GameClientState) =
   client.net.close()
 
 proc update(client: var GameClientState, dt: float) =
-  # Collect inputs if in game
+  var frameData = FrameData()
+
+  # Collect local inputs for this render frame
   if client.net.phase == Playing and not igGetIO().WantCaptureKeyboard:
-    var inputs: TickInputs[ActionNames]
     actions.mapInputsToActionsAndStore(
-      inputs,
+      frameData.pendingInputs,
       buttonActions,
       proc(k: KeyboardKey): bool =
         isKeyPressed(k),
     )
-    actions.play(client.pendingMove, inputs)
 
   # Run networking and react to events from peers
   for event in client.net.updateNetwork(
     client.sim.simTick,
     client.sim.currentChecksum(),
-    client.pendingMove,
+    frameData.pendingInputs,
     dt,
   ):
     case event
     of MatchStarted(playerIds):
+      client.inputHistory.clear()
       client.sim.initSimulation(playerIds)
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
     of StateSynced(syncedSim):
@@ -129,8 +110,9 @@ proc update(client: var GameClientState, dt: float) =
     of SyncRequested:
       client.net.broadcastSyncState(client.sim)
     of TickReady(inputsForTick):
-      # Run game simulation based on own inputs and inputs from other clients
-      client.sim.stepTick(inputsForTick)
+      # Record committed local tick inputs into the replay ring buffer and step simulation
+      client.inputHistory.push(inputsForTick.getOrDefault(client.net.myId))
+      client.sim.stepTick(frameData, inputsForTick)
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
 
 proc drawPlaying(client: GameClientState, winW, winH: int) =

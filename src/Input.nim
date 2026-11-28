@@ -5,8 +5,9 @@ import pkg/vmath
 import ./[CompactFlatty, CircularBuffer]
 
 # Re-export `toFlatty`/`fromFlatty` so callers instantiating generic replay and
-# state-storage procs always resolve the compact enum overloads.
-export toFlatty, fromFlatty
+# state-storage procs always resolve the compact enum overloads, and re-export
+# `CircularBuffer` helpers for `ReplayBuffer` users.
+export toFlatty, fromFlatty, CircularBuffer
 
 type
   BoolActionFn*[Ctx] = proc(ctx: var Ctx, active: bool) {.nimcall.}
@@ -22,6 +23,9 @@ type
     of Vector2Input:
       vec2Val*: Vec2
 
+  # TODO: Add an ordinal input-context system so actions can be scoped to specific
+  # contexts (or all contexts) and receive the triggering context in their callbacks
+  # instead of threading player/actor identity through the mutable `Ctx` object.
   Action*[Ctx] = object
     runOnlyWhenNonZero*: bool = true
     case
@@ -40,7 +44,7 @@ type
     args*: ActionArgs
 
   TickInputs*[A: enum] = seq[StoredAction[A]]
-  ReplayBuffer*[N: static int, A: enum] = CircularBuffer[N, TickInputs[A]]
+  ReplayBuffer*[N: static Positive, A: enum] = CircularBuffer[N, TickInputs[A]]
 
 proc getReplayFilename*[O: enum | object](
     storableObjectName: typedesc[O], replayName: string

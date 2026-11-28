@@ -3,20 +3,47 @@
 
 import std/[algorithm, hashes, sequtils, tables]
 import pkg/vmath
+import ./Input
+
+type
+  ActionNames* = enum
+    MoveUp
+    MoveDown
+    MoveLeft
+    MoveRight
+
+  Player* = object ## Simulated player state on the Bomberman grid.
+    id*: int
+    gridPos*: IVec2
+
+  FrameData* = object ## Temporary per-frame input collection andframe input collection and action playback state.
+    pendingInputs*: TickInputs[ActionNames]
+    currentPlayer*: int
+    movePlayer*: seq[IVec2]
+
+  GameSim* = object ## Deterministic simulation state shared across lockstep ticks.
+    players*: seq[Player]
+    simTick*: uint64
 
 const
   GridCols* = 13
   GridRows* = 11
   TickInterval* = 0.08
 
-type
-  Player* = object ## Simulated player state on the Bomberman grid.
-    id*: int
-    gridPos*: IVec2
-
-  GameSim* = object ## Deterministic simulation state shared across lockstep ticks.
-    players*: seq[Player]
-    simTick*: uint64
+  actions*: Actions[ActionNames, FrameData] = {
+    MoveUp: Action[FrameData](BoolAction(boolFn: proc(ctx: var FrameData, pressed: bool) =
+      if pressed: ctx.movePlayer[ctx.currentPlayer] = ivec2(0, -1)
+    )),
+    MoveDown: Action[FrameData](BoolAction(boolFn: proc(ctx: var FrameData, pressed: bool) =
+      if pressed: ctx.movePlayer[ctx.currentPlayer] = ivec2(0, 1)
+    )),
+    MoveLeft: Action[FrameData](BoolAction(boolFn: proc(ctx: var FrameData, pressed: bool) =
+      if pressed: ctx.movePlayer[ctx.currentPlayer] = ivec2(-1, 0)
+    )),
+    MoveRight: Action[FrameData](BoolAction(boolFn: proc(ctx: var FrameData, pressed: bool) =
+      if pressed: ctx.movePlayer[ctx.currentPlayer] = ivec2(1, 0)
+    )),
+  }.toTable
 
 func isWalkable*(cell: IVec2): bool =
   ## Returns true if `cell` is inside the arena bounds and not an indestructible pillar.
@@ -52,11 +79,21 @@ func currentChecksum*(sim: GameSim): uint64 =
     h = h !& hash(p.gridPos.y)
   result = cast[uint64](!$h)
 
-proc stepTick*(sim: var GameSim, inputsForTick: Table[int, IVec2]) =
-  ## Advances the simulation by one deterministic tick using `inputsForTick`.
-  for p in sim.players.mitems:
-    let delta = inputsForTick.getOrDefault(p.id, ivec2(0, 0))
-    let candidate = p.gridPos + delta
+proc stepTick*(
+  sim: var GameSim,
+  frameData: var FrameData,
+  inputsForTick: Table[int, TickInputs[ActionNames]],
+) =
+  ## Advances the simulation by one deterministic tick using each player's `TickInputs`
+  ## and `frameData` as scratch playback state.
+  frameData.movePlayer = newSeq[IVec2](sim.players.len)
+  for i, p in sim.players:
+    frameData.currentPlayer = i
+    if p.id in inputsForTick:
+      actions.play(frameData, inputsForTick[p.id])
+
+  for i, p in sim.players.mpairs:
+    let candidate = p.gridPos + frameData.movePlayer[i]
     if candidate.isWalkable():
       p.gridPos = candidate
   inc sim.simTick
