@@ -44,7 +44,7 @@ type
     args*: ActionArgs
 
   TickInputs*[A: enum] = seq[StoredAction[A]]
-  ReplayBuffer*[N: static Positive, A: enum] = CircularBuffer[N, TickInputs[A]]
+  ReplayBuffer*[N: static int, A: enum] = CircularBuffer[N, TickInputs[A]]
 
 proc getReplayFilename*[O: enum | object](
     storableObjectName: typedesc[O], replayName: string
@@ -92,21 +92,21 @@ proc run[Ctx](action: Action[Ctx], ctx: var Ctx, args: ActionArgs): bool =
   of BoolAction(fn):
     case args
     of BoolInput(v):
-      fn()(ctx, v)
+      (fn)(ctx, v)
       return true
     else:
       discard
   of FloatAction(fn):
     case args
     of FloatInput(v):
-      fn()(ctx, v)
+      (fn)(ctx, v)
       return true
     else:
       discard
   of Vector2Action(fn):
     case args
     of Vector2Input(v):
-      fn()(ctx, v)
+      (fn)(ctx, v)
       return true
     else:
       discard
@@ -125,7 +125,7 @@ proc mapInputsToActionsAndStore*[A, I: enum, Ctx, T](
   actions: Actions[A, Ctx],
   dest: var TickInputs[A],
   inputsToActions: InputsToActions[A, I],
-  reader: proc(inputName: I): T,
+  reader: proc(inputName: I): T {.nimcall.},
 ) =
   ## Samples hardware inputs via `reader` and merges any triggered actions into `dest`
   ## without executing their callbacks.

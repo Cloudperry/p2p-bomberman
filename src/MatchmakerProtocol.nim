@@ -30,7 +30,6 @@ type
       externalAddr*: EndpointAddr
     of MatchFound:
       yourId*: int
-      leaderId*: int
       peers*: seq[PeerEndpoint]
     of PeerReady:
       avgPingMs*: float

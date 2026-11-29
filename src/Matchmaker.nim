@@ -86,9 +86,10 @@ proc computeLeaderOrder(players: seq[LobbyPlayer]): seq[int] =
   ).mapIt(it.id)
 
 proc prunePendingProbes(pending: var Table[uint64, PendingProbe], nowSec: float) =
-  let expired = pending.pairs.toSeq
-    .filterIt(nowSec - it[1].seenAt >= PendingProbeTtl)
-    .mapIt(it[0])
+  var expired: seq[uint64]
+  for token, probe in pending.pairs:
+    if nowSec - probe.seenAt >= PendingProbeTtl:
+      expired.add(token)
   for token in expired:
     pending.del(token)
 
@@ -124,7 +125,6 @@ proc tryFormLobby(
     for lp in lobby.players:
       lp.conn.sendMsg(MatchFound(
         yourId: lp.id,
-        leaderId: 0,
         peers: endpoints,
       ))
       lp.conn.sendMsg(StartHolePunch())

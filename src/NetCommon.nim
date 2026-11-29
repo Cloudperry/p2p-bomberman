@@ -18,7 +18,6 @@ logScope:
   topics = "net"
 
 let monoStart = getMonoTime()
-var flattyGuardInitialized {.threadvar.}: bool
 
 when defined(windows):
   const
@@ -91,8 +90,14 @@ func `$`*(ep: EndpointAddr): string =
   fmt"{ep.host}:{ep.port}"
 
 func isValid*(ep: EndpointAddr): bool =
-  ## Returns true when `ep` has a routable host string and valid UDP port number.
-  ep.host.len > 0 and ep.host != "0.0.0.0" and ep.port in 1..65535
+  ## Returns true when `ep` has a routable IPv4/IPv6 address and valid UDP port number.
+  if ep.port notin 1..65535 or ep.host.len == 0:
+    return false
+  try:
+    let ip = parseIpAddress(ep.host)
+    ip != IPv4_any() and ip != IPv6_any()
+  except ValueError:
+    false
 
 proc resolveIpv4*(host: string): string =
   ## Resolves `host` to an IPv4 string if it is a hostname; returns `host` on failure.
@@ -106,7 +111,7 @@ proc resolveIpv4*(host: string): string =
     discard
   result = host
 
-proc candidateAddrs*(peer: PeerEndpoint): seq[EndpointAddr] =
+func candidateAddrs*(peer: PeerEndpoint): seq[EndpointAddr] =
   ## Returns deduplicated UDP candidate endpoints (public and LAN) for `peer`.
   if peer.publicAddr.isValid():
     result.add(peer.publicAddr)
@@ -117,9 +122,6 @@ proc decodeFlattyExact*(T: typedesc, data: string): T =
   ## Deserializes `T` from `data`, ensuring the entire buffer is consumed.
   ## Raises `FlattyError` on invalid counts/discriminators or trailing bytes,
   ## and `IndexDefect` if the buffer is truncated mid-field.
-  if not flattyGuardInitialized:
-    discard fromFlatty("\0", uint8)
-    flattyGuardInitialized = true
   var i = 0
   data.fromFlatty(i, result)
   if i != data.len:
@@ -153,12 +155,12 @@ proc newNonBlockingUdpSocket*(host = "0.0.0.0", port = 0): Socket =
   result.getFd().setBlocking(false)
   result.bindAddr(Port(port), host)
 
-proc sendUdpPacket*[M](sock: Socket, host: string, port: int, msg: M) =
-  ## Serializes `msg` with `flatty` and sends it as a raw UDP datagram to `(host, port)`.
-  if host.len == 0 or host == "0.0.0.0" or port notin 1..65535:
+proc sendUdpPacket*[M](sock: Socket, target: EndpointAddr, msg: M) =
+  ## Serializes `msg` with `flatty` and sends it as a raw UDP datagram to `target`.
+  if not target.isValid():
     return
   try:
-    sock.sendTo(host, Port(port), toFlatty(msg))
+    sock.sendTo(target.host, Port(target.port), toFlatty(msg))
   except OSError:
     discard
 

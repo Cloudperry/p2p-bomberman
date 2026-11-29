@@ -163,7 +163,7 @@ proc drawMatchmakingUi(client: var GameClientState, winW, winH: int) =
 
   if igBegin("Matchmaking", nil, winFlags):
     let
-      serverInfo = fmt"Server: {client.net.serverHost}:{client.net.serverPort}"
+      serverInfo = fmt"Server: {client.net.serverHost}:{client.net.serverAddr.port}"
       udpInfo = fmt"Local UDP port: {client.net.peerSock.boundPort}"
     igText("%s", serverInfo.cstring)
     igText("%s", udpInfo.cstring)

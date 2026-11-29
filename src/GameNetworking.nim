@@ -4,7 +4,7 @@
 ## Emits `NetEvent`s rather than mutating `GameSim` directly so `GameClient`
 ## remains the single owner of simulation state and lifecycle.
 
-import std/[math, monotimes, random, sequtils, strformat, strutils, tables]
+import std/[monotimes, random, sequtils, strformat, strutils, tables]
 import pkg/chronicles
 import ./[NetCommon, MatchmakerProtocol, PeerProtocol, GameSimulation, Input]
 
@@ -52,9 +52,8 @@ type
 
     # Matchmaking (TCP + UDP NAT probe)
     serverHost*: string
-    serverIp*: string
-    serverPort*: int
-    probePort*: int
+    serverAddr*: EndpointAddr
+    probeAddr*: EndpointAddr
     serverConn*: TcpMatchConn
     readySent: bool
     searchingSince*: float
@@ -80,6 +79,8 @@ type
     tickAccum*: float
     waitForInputsSince: float
     lastInputResend: float
+    nextSyncSeq: uint64
+    lastAppliedSyncSeq: uint64
     queuedInputs: TickInputs[ActionNames]
     tickInputs: Table[uint64, Table[int, TickInputs[ActionNames]]]
     localChecksums: Table[uint64, uint64]
@@ -87,11 +88,10 @@ type
 proc sendToPeerCandidates(ps: PeerSocket, status: PeerStatus, msg: PeerMsg) =
   ## Sends `msg` to the nominated active endpoint if known, or to all ICE candidates.
   if status.heardFromPeer and status.activeAddr.isValid():
-    ps.socket.sendUdpPacket(status.activeAddr.host, status.activeAddr.port, msg)
+    ps.socket.sendUdpPacket(status.activeAddr, msg)
   else:
     for cand in status.candidates:
-      if cand.isValid():
-        ps.socket.sendUdpPacket(cand.host, cand.port, msg)
+      ps.socket.sendUdpPacket(cand, msg)
 
 proc observePeerAddress(
   status: var PeerStatus,
@@ -111,8 +111,7 @@ proc observePeerAddress(
 proc sendP2pProbe(net: var GameNet, nowSec: float) =
   net.lastProbeSent = nowSec
   net.peerSock.socket.sendUdpPacket(
-    net.serverIp,
-    net.probePort,
+    net.probeAddr,
     NatProbeMsg(ProbeRegister(token: net.probeToken)),
   )
 
@@ -127,7 +126,7 @@ proc connectAndQueue*(net: var GameNet, nowSec: float) =
     net.serverConn.close()
     net.serverConn = nil
   try:
-    net.serverConn = connectTcpMatchmaker(net.serverIp, net.serverPort)
+    net.serverConn = connectTcpMatchmaker(net.serverAddr.host, net.serverAddr.port)
     let localHost = net.serverConn.localHostIp()
     net.serverConn.sendMsg(FindGame(
       lobbySize: net.lobbySize.uint8,
@@ -138,7 +137,7 @@ proc connectAndQueue*(net: var GameNet, nowSec: float) =
     net.sendP2pProbe(nowSec)
   except CatchableError as e:
     warn "TCP connect to matchmaker failed", topics = "mm",
-      server = fmt"{net.serverIp}:{net.serverPort}", err = e.msg
+      server = net.serverAddr, err = e.msg
     net.serverConn = nil
 
 proc initGameNet*(
@@ -157,14 +156,13 @@ proc initGameNet*(
     phase: Idle,
     rng: initRand(seed),
     serverHost: host,
-    serverIp: resolvedIp,
-    serverPort: port,
-    probePort: actualProbePort,
+    serverAddr: EndpointAddr(host: resolvedIp, port: port),
+    probeAddr: EndpointAddr(host: resolvedIp, port: actualProbePort),
     lobbySize: MinLobbySize,
     peerSock: peerSock,
   )
-  info "Network initialized", topics = "mm", host, tcp = fmt"{resolvedIp}:{port}",
-    udpProbePort = actualProbePort, localUdpPort = result.peerSock.boundPort
+  info "Network initialized", topics = "mm", host, tcp = result.serverAddr,
+    udpProbe = result.probeAddr, localUdpPort = result.peerSock.boundPort
 
 proc startMatchmaking*(
   net: var GameNet,
@@ -181,9 +179,8 @@ proc startMatchmaking*(
   net.peers.clear()
   net.connectAndQueue(nowSec)
   info "Queued at matchmaker", topics = "mm", host = net.serverHost,
-    tcp = fmt"{net.serverIp}:{net.serverPort}",
-    udpProbePort = net.probePort, localUdpPort = net.peerSock.boundPort,
-    lobbySize = net.lobbySize
+    tcp = net.serverAddr, udpProbe = net.probeAddr,
+    localUdpPort = net.peerSock.boundPort, lobbySize = net.lobbySize
 
 proc leaveQueue*(net: var GameNet) =
   ## Leaves the matchmaking queue while `Searching`, closes the matchmaker TCP connection,
@@ -200,7 +197,7 @@ proc leaveQueue*(net: var GameNet) =
   net.readySent = false
   net.phase = Idle
   info "Left matchmaking queue", topics = "mm", host = net.serverHost,
-    tcp = fmt"{net.serverIp}:{net.serverPort}"
+    tcp = net.serverAddr
 
 proc close*(net: var GameNet) =
   ## Closes both the P2P UDP socket and the matchmaker TCP connection if open.
@@ -209,25 +206,34 @@ proc close*(net: var GameNet) =
     net.serverConn.close()
     net.serverConn = nil
 
-proc handshakedPeerCount*(net: GameNet): int =
+func handshakedPeerCount*(net: GameNet): int =
   ## Returns the number of remote peers that have completed a two-way P2P handshake.
-  net.peers.values.toSeq.countIt(it.recvHandshake and it.ackHandshake)
+  for status in net.peers.values:
+    if status.recvHandshake and status.ackHandshake:
+      inc result
 
-proc allPeersHandshaked*(net: GameNet): bool =
+func allPeersHandshaked*(net: GameNet): bool =
   ## Returns true when all remote peers in the lobby have completed P2P handshakes.
-  net.peers.len > 0 and net.peers.values.toSeq.allIt(it.recvHandshake and it.ackHandshake)
+  if net.peers.len == 0:
+    return false
+  for status in net.peers.values:
+    if not (status.recvHandshake and status.ackHandshake):
+      return false
+  result = true
 
-proc averagePingMs*(net: GameNet): float =
+func averagePingMs*(net: GameNet): float =
   ## Returns the average round-trip handshake ping in milliseconds across all peers.
   if net.peers.len == 0:
     return 0.0
-  net.peers.values.toSeq.mapIt(it.pingMs).sum() / net.peers.len.float
+  var total = 0.0
+  for status in net.peers.values:
+    total += status.pingMs
+  result = total / net.peers.len.float
 
 proc broadcastToPeers*(net: GameNet, msg: PeerMsg) =
   ## Sends `msg` to the active endpoint of every peer in the match.
   for status in net.peers.values:
-    if status.activeAddr.isValid():
-      net.peerSock.socket.sendUdpPacket(status.activeAddr.host, status.activeAddr.port, msg)
+    net.peerSock.socket.sendUdpPacket(status.activeAddr, msg)
 
 proc recordChecksum*(net: var GameNet, tick: uint64, checksum: uint64) =
   ## Records the local simulation checksum at `tick` for leader desync detection.
@@ -235,18 +241,25 @@ proc recordChecksum*(net: var GameNet, tick: uint64, checksum: uint64) =
   ## matches the checksum peers send in `PeerInput(lastTick: T)`.
   net.localChecksums[tick] = checksum
 
-proc broadcastSyncState*(net: GameNet, sim: GameSim) =
+proc broadcastSyncState*(net: var GameNet, sim: GameSim) =
   ## Broadcasts an authoritative `SyncState` snapshot of `sim` to all peers.
+  inc net.nextSyncSeq
   net.broadcastToPeers(SyncState(
     senderId: net.myId,
+    syncSeq: net.nextSyncSeq,
     sim: sim,
   ))
 
-proc allInputsReadyForCurrentTick(net: GameNet, simTick: uint64): bool =
+func allInputsReadyForCurrentTick(net: GameNet, simTick: uint64): bool =
   if simTick notin net.tickInputs:
     return false
   let inputsForTick = net.tickInputs[simTick]
-  net.myId in inputsForTick and net.peers.keys.toSeq.allIt(it in inputsForTick)
+  if net.myId notin inputsForTick:
+    return false
+  for peerId in net.peers.keys:
+    if peerId notin inputsForTick:
+      return false
+  result = true
 
 proc updateMatchmaking(
   net: var GameNet,
@@ -263,7 +276,8 @@ proc updateMatchmaking(
         net.readySent = false
         net.peers.clear()
     if net.phase == Searching and nowSec - net.lastConnectAttempt >= ReconnectInterval:
-      info "Reconnecting to matchmaker", topics = "mm", server = fmt"{net.serverHost}:{net.serverPort}"
+      info "Reconnecting to matchmaker", topics = "mm",
+        server = fmt"{net.serverHost}:{net.serverAddr.port}"
       net.connectAndQueue(nowSec)
     return
 
@@ -278,26 +292,28 @@ proc updateMatchmaking(
           externalAddr, localUdpPort = net.peerSock.boundPort
       net.probeConfirmed = true
 
-    of MatchFound(yourId, leaderId, peers):
+    of MatchFound(yourId, peers):
       net.myId = yourId
-      net.leaderId = leaderId
       net.peers.clear()
       net.queuedInputs.setLen(0)
       net.tickInputs.clear()
       net.localChecksums.clear()
+      net.nextSyncSeq = 0
+      net.lastAppliedSyncSeq = 0
       # Note: `sim.simTick` is only reset on `MatchStarted`. If rematch / play-again
       # support is added later, reset `sim.simTick = 0` here too so `handlePeerPackets`
       # (`if lastTick >= activeTick`) doesn't drop early tick-0 inputs during `HolePunching`.
-      for ep in peers.filterIt(it.id != net.myId):
-        let cands = ep.candidateAddrs()
-        let primary = if cands.len > 0: cands[0] else: ep.publicAddr
-        net.peers[ep.id] = PeerStatus(
-          candidates: cands,
-          activeAddr: primary,
-          lastHeard: nowSec,
-        )
-        info "Peer candidates received", topics = "nat", peerId = ep.id,
-          candidates = cands.mapIt($it).join(", ")
+      for ep in peers:
+        if ep.id != net.myId:
+          let cands = ep.candidateAddrs()
+          let primary = if cands.len > 0: cands[0] else: ep.publicAddr
+          net.peers[ep.id] = PeerStatus(
+            candidates: cands,
+            activeAddr: primary,
+            lastHeard: nowSec,
+          )
+          info "Peer candidates received", topics = "nat", peerId = ep.id,
+            candidates = cands.mapIt($it).join(", ")
       info "Match found", topics = "mm", myId = net.myId, peerCount = net.peers.len
 
     of StartHolePunch:
@@ -319,7 +335,10 @@ proc updateMatchmaking(
         playerId = net.myId, leaderId = net.leaderId, order = net.leaderOrder
       net.serverConn.close()
       net.serverConn = nil
-      events.add NetEvent(MatchStarted(playerIds: net.myId & net.peers.keys.toSeq))
+      var playerIds = @[net.myId]
+      for peerId in net.peers.keys:
+        playerIds.add(peerId)
+      events.add NetEvent(MatchStarted(playerIds: playerIds))
       return
 
     of FindGame, LeaveQueue, PeerReady:
@@ -332,8 +351,7 @@ proc updateMatchmaking(
       elif net.probeConfirmed and nowSec - net.lastP2pKeepAlive >= P2pKeepAliveInterval:
         net.lastP2pKeepAlive = nowSec
         net.peerSock.socket.sendUdpPacket(
-          net.serverIp,
-          net.probePort,
+          net.probeAddr,
           NatProbeMsg(ProbeKeepAlive()),
         )
 
@@ -342,7 +360,10 @@ proc updateMatchmaking(
       net.serverConn.sendMsg(KeepAlive())
 
 proc pruneTicksBefore[V](t: var Table[uint64, V], minTick: uint64) =
-  let stale = t.keys.toSeq.filterIt(it < minTick)
+  var stale: seq[uint64]
+  for k in t.keys:
+    if k < minTick:
+      stale.add(k)
   for k in stale:
     t.del(k)
 
@@ -352,8 +373,8 @@ proc handlePeerPackets(
   activeChecksum: var uint64,
   nowSec: float,
   events: var seq[NetEvent],
+  syncRequested: var bool,
 ) =
-  var syncRequested = false
   for pkt in net.peerSock.pollPeerPackets():
     let sid = pkt.msg.senderId
     if sid in net.peers:
@@ -367,17 +388,14 @@ proc handlePeerPackets(
       if sid in net.peers:
         if not ack:
           net.peers[sid].recvHandshake = true
-          let target = net.peers[sid].activeAddr
-          if target.isValid():
-            net.peerSock.socket.sendUdpPacket(
-              target.host,
-              target.port,
-              PeerMsg(Handshake(
-                senderId: net.myId,
-                ack: true,
-                timestamp: timestamp,
-              )),
-            )
+          net.peerSock.socket.sendUdpPacket(
+            net.peers[sid].activeAddr,
+            PeerMsg(Handshake(
+              senderId: net.myId,
+              ack: true,
+              timestamp: timestamp,
+            )),
+          )
         else:
           net.peers[sid].ackHandshake = true
           net.peers[sid].pingMs = max(0.0, (nowSec - timestamp) * 1000.0)
@@ -396,33 +414,24 @@ proc handlePeerPackets(
               peerId = sid, tick = lastTick, leaderTick = activeTick,
               peerChecksum = fmt"0x{stateChecksum:016x}",
               localChecksum = fmt"0x{localChecksum:016x}"
-            # Note: `SyncRequested` is emitted before `TickReady`, so `GameClient`
-            # broadcasts pre-step tick `T` (about to advance to `T + 1`). See the
-            # `SyncState` handler below for how this interacts with follower recovery.
-            if not syncRequested:
-              syncRequested = true
-              events.add NetEvent(SyncRequested())
+            syncRequested = true
 
-    of SyncState(syncedSim):
-      # Known limitation: when leader and follower stay in lockstep, the leader's
-      # `PeerInput(T)` is sent before `SyncState(T)` and typically advances the
-      # follower to `T + 1` before `SyncState(T)` arrives, causing
-      # `syncedSim.simTick >= activeTick` (`T >= T + 1`) to reject the resync.
-      # Fixing this properly requires either gating on a monotonic sync sequence
-      # (allowing rollback from `T + 1` to `T` while ignoring stale/reordered
-      # `SyncState` packets) or broadcasting post-step state aligned with peers.
-      if net.myId != net.leaderId and syncedSim.simTick >= activeTick:
+    of SyncState(syncSeq, syncedSim):
+      if net.myId != net.leaderId and sid == net.leaderId and
+          syncSeq > net.lastAppliedSyncSeq:
         let syncedChecksum = syncedSim.currentChecksum()
         warn "Applying SyncState from leader", topics = "sync",
-          leaderId = sid, localTick = activeTick, syncedTick = syncedSim.simTick,
+          leaderId = sid, syncSeq, localTick = activeTick, syncedTick = syncedSim.simTick,
           localChecksum = fmt"0x{activeChecksum:016x}",
           syncedChecksum = fmt"0x{syncedChecksum:016x}"
+        net.lastAppliedSyncSeq = syncSeq
         activeTick = syncedSim.simTick
         activeChecksum = syncedChecksum
         net.queuedInputs.setLen(0)
         net.tickInputs.pruneTicksBefore(activeTick)
-        net.localChecksums.pruneTicksBefore(activeTick)
-        net.localChecksums[activeTick] = activeChecksum
+        for perPlayer in net.tickInputs.mvalues:
+          perPlayer.del(net.myId)
+        net.localChecksums.clear()
         net.tickAccum = 0.0
         net.sentLocalTick = false
         events.add NetEvent(StateSynced(sim: syncedSim))
@@ -433,12 +442,10 @@ proc updateHolePunching(net: var GameNet, nowSec: float) =
     for status in net.peers.values:
       if not (status.recvHandshake and status.ackHandshake):
         for cand in status.candidates:
-          if cand.isValid():
-            net.peerSock.socket.sendUdpPacket(
-              cand.host,
-              cand.port,
-              PeerMsg(HolePunch(senderId: net.myId)),
-            )
+          net.peerSock.socket.sendUdpPacket(
+            cand,
+            PeerMsg(HolePunch(senderId: net.myId)),
+          )
         net.peerSock.sendToPeerCandidates(
           status,
           Handshake(
@@ -491,9 +498,13 @@ proc updatePlaying(
     let allReady = net.allInputsReadyForCurrentTick(activeTick)
     if allReady or (nowSec - net.waitForInputsSince >= TickFallbackTimeout):
       if not allReady:
+        var receivedFrom: seq[int]
+        if activeTick in net.tickInputs:
+          for id in net.tickInputs[activeTick].keys:
+            receivedFrom.add(id)
         warn "Tick fallback timeout; stepping without all peer inputs", topics = "sync",
           tick = activeTick,
-          receivedFrom = net.tickInputs.getOrDefault(activeTick).keys.toSeq
+          receivedFrom
       let
         completedTick = activeTick
         inputsForTick = net.tickInputs.getOrDefault(completedTick)
@@ -526,7 +537,8 @@ proc updateNetwork*(
   var
     activeTick = simTick
     activeChecksum = simChecksum
-  net.handlePeerPackets(activeTick, activeChecksum, nowSec, result)
+    syncRequested = false
+  net.handlePeerPackets(activeTick, activeChecksum, nowSec, result, syncRequested)
   case net.phase
   of Idle:
     discard
@@ -537,3 +549,5 @@ proc updateNetwork*(
     net.updateMatchmaking(nowSec, result)
   of Playing:
     net.updatePlaying(activeTick, activeChecksum, frameInputs, dt, nowSec, result)
+    if syncRequested:
+      result.add NetEvent(SyncRequested())

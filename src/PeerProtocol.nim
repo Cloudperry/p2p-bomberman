@@ -23,6 +23,7 @@ type
       inputs*: TickInputs[ActionNames]
       stateChecksum*: uint64
     of SyncState:
+      syncSeq*: uint64
       sim*: GameSim
 
   ReceivedPeerPacket* = ReceivedUdpPacket[PeerMsg]
