@@ -11,24 +11,49 @@ type
     MoveDown
     MoveLeft
     MoveRight
+    DropBomb
 
   Player* = object ## Simulated player state on the Bomberman grid.
     id*: int
     gridPos*: IVec2
+    isAlive*: bool
+
+  Bomb* = object ## A placed bomb and its deterministic simulation-tick fuse.
+    ownerId*: int
+    gridPos*: IVec2
+    detonatesAtTick*: uint64
+
+  Explosion* = object ## Active blast cells retained briefly for rendering and damage.
+    cells*: seq[IVec2]
+    expiresAtTick*: uint64
 
   FrameData* = object ## Temporary per-frame input collection andframe input collection and action playback state.
     pendingInputs*: TickInputs[ActionNames]
     currentPlayer*: int
     movePlayer*: seq[IVec2]
+    dropBomb*: seq[bool]
 
   GameSim* = object ## Deterministic simulation state shared across lockstep ticks.
     players*: seq[Player]
+    bombs*: seq[Bomb]
+    explosions*: seq[Explosion]
     simTick*: uint64
 
 const
   GridCols* = 13
   GridRows* = 11
   TickInterval* = 0.08
+  BombFuseTicks* = 38'u64
+  MaxBombsPerPlayer* = 2
+  BombBlastRange* = 3
+  ExplosionDurationTicks* = 8'u64
+
+  BlastDirections: array[4, IVec2] = [
+    ivec2(0, -1),
+    ivec2(0, 1),
+    ivec2(-1, 0),
+    ivec2(1, 0),
+  ]
 
   actions*: Actions[ActionNames, FrameData] = {
     MoveUp: Action[FrameData](BoolAction(boolFn: proc(ctx: var FrameData, pressed: bool) =
@@ -42,6 +67,9 @@ const
     )),
     MoveRight: Action[FrameData](BoolAction(boolFn: proc(ctx: var FrameData, pressed: bool) =
       if pressed: ctx.movePlayer[ctx.currentPlayer] = ivec2(1, 0)
+    )),
+    DropBomb: Action[FrameData](BoolAction(boolFn: proc(ctx: var FrameData, pressed: bool) =
+      if pressed: ctx.dropBomb[ctx.currentPlayer] = true
     )),
   }.toTable
 
@@ -64,20 +92,66 @@ func spawnPosForPlayer*(id: int): IVec2 =
 proc initSimulation*(sim: var GameSim, playerIds: openArray[int]) =
   ## Resets `sim` to tick 0 and spawns players in deterministic sorted ID order.
   sim.simTick = 0
+  sim.bombs.setLen(0)
+  sim.explosions.setLen(0)
   sim.players = playerIds.sorted().mapIt(Player(
     id: it,
     gridPos: spawnPosForPlayer(it),
+    isAlive: true,
   ))
 
 func currentChecksum*(sim: GameSim): uint64 =
   ## Computes a deterministic checksum of the current simulation state.
   var h: Hash = 0
   h = h !& hash(sim.simTick)
+  h = h !& hash(sim.players.len)
   for p in sim.players:
     h = h !& hash(p.id)
     h = h !& hash(p.gridPos.x)
     h = h !& hash(p.gridPos.y)
+    h = h !& hash(p.isAlive)
+  h = h !& hash(sim.bombs.len)
+  for bomb in sim.bombs:
+    h = h !& hash(bomb.ownerId)
+    h = h !& hash(bomb.gridPos.x)
+    h = h !& hash(bomb.gridPos.y)
+    h = h !& hash(bomb.detonatesAtTick)
+  h = h !& hash(sim.explosions.len)
+  for explosion in sim.explosions:
+    h = h !& hash(explosion.expiresAtTick)
+    h = h !& hash(explosion.cells.len)
+    for cell in explosion.cells:
+      h = h !& hash(cell.x)
+      h = h !& hash(cell.y)
   result = cast[uint64](!$h)
+
+func blastCells*(origin: IVec2): seq[IVec2] =
+  ## Returns the bomb cell and its unobstructed cardinal blast cells.
+  result.add(origin)
+  for direction in BlastDirections:
+    var cell = origin
+    for distance in 1 .. BombBlastRange:
+      cell = cell + direction
+      if not cell.isWalkable():
+        break
+      result.add(cell)
+
+func hasBombAt(sim: GameSim, cell: IVec2): bool =
+  for bomb in sim.bombs:
+    if bomb.gridPos == cell:
+      return true
+
+proc dropBombForPlayer(sim: var GameSim, player: Player) =
+  var ownedBombCount = 0
+  for bomb in sim.bombs:
+    if bomb.ownerId == player.id:
+      inc ownedBombCount
+  if ownedBombCount < MaxBombsPerPlayer and not sim.hasBombAt(player.gridPos):
+    sim.bombs.add(Bomb(
+      ownerId: player.id,
+      gridPos: player.gridPos,
+      detonatesAtTick: sim.simTick + BombFuseTicks,
+    ))
 
 proc stepTick*(
   sim: var GameSim,
@@ -87,13 +161,47 @@ proc stepTick*(
   ## Advances the simulation by one deterministic tick using each player's `TickInputs`
   ## and `frameData` as scratch playback state.
   frameData.movePlayer = newSeq[IVec2](sim.players.len)
+  frameData.dropBomb = newSeq[bool](sim.players.len)
   for i, p in sim.players:
     frameData.currentPlayer = i
-    if p.id in inputsForTick:
+    if p.isAlive and p.id in inputsForTick:
       actions.play(frameData, inputsForTick[p.id])
 
+  for i, p in sim.players:
+    if p.isAlive and frameData.dropBomb[i]:
+      sim.dropBombForPlayer(p)
+
   for i, p in sim.players.mpairs:
+    if not p.isAlive:
+      continue
     let candidate = p.gridPos + frameData.movePlayer[i]
-    if candidate.isWalkable():
+    if candidate.isWalkable() and
+        (candidate == p.gridPos or not sim.hasBombAt(candidate)):
       p.gridPos = candidate
+
+  let nextTick = sim.simTick + 1
+  var remainingBombs: seq[Bomb]
+  for bomb in sim.bombs:
+    if bomb.detonatesAtTick <= nextTick:
+      sim.explosions.add(Explosion(
+        cells: blastCells(bomb.gridPos),
+        expiresAtTick: nextTick + ExplosionDurationTicks,
+      ))
+    else:
+      remainingBombs.add(bomb)
+  sim.bombs = remainingBombs
+
+  var activeExplosions: seq[Explosion]
+  for explosion in sim.explosions:
+    if explosion.expiresAtTick > nextTick:
+      activeExplosions.add(explosion)
+  sim.explosions = activeExplosions
+
+  for player in sim.players.mitems:
+    if player.isAlive:
+      for explosion in sim.explosions:
+        if player.gridPos in explosion.cells:
+          player.isAlive = false
+          break
+
   inc sim.simTick
