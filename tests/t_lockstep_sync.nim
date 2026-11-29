@@ -17,7 +17,7 @@ type
 func moveAction(action: ActionNames): StoredAction[ActionNames] =
   StoredAction[ActionNames](name: action, args: BoolInput(boolVal: true))
 
-proc initPeerMesh(peerCount: int, leaderId = 0): seq[TestPeer] =
+proc initPeerMesh(peerCount: int, nowSec: float, leaderId = 0): seq[TestPeer] =
   ## Creates `peerCount` P2P peers bound to ephemeral localhost UDP ports in `Playing` phase.
   var playerIds: seq[int]
   for id in 0 ..< peerCount:
@@ -39,6 +39,7 @@ proc initPeerMesh(peerCount: int, leaderId = 0): seq[TestPeer] =
           heardFromPeer: true,
           recvHandshake: true,
           ackHandshake: true,
+          lastHeard: nowSec,
         )
     result[id].sim.initSimulation(playerIds)
     result[id].net.recordChecksum(
@@ -93,8 +94,8 @@ proc pumpLockstepTick(peers: var openArray[TestPeer], nowSec: var float) =
 suite "P2P lockstep synchronization and desync recovery":
   test "3-peer lockstep batches sub-tick frame inputs and converges":
     var
-      peers = initPeerMesh(peerCount = 3, leaderId = 0)
       now = 10.0
+      peers = initPeerMesh(peerCount = 3, nowSec = now)
     defer:
       peers.closeAll()
 
@@ -129,8 +130,8 @@ suite "P2P lockstep synchronization and desync recovery":
 
   test "leader detects follower desync and heals state via SyncState":
     var
-      peers = initPeerMesh(peerCount = 3, leaderId = 0)
       now = 20.0
+      peers = initPeerMesh(peerCount = 3, nowSec = now)
     defer:
       peers.closeAll()
 
@@ -180,10 +181,10 @@ suite "P2P lockstep synchronization and desync recovery":
       peers[1].sim == peers[0].sim
       peers[2].sim == peers[0].sim
 
-  test "dropped PeerInput recovers via resend and silent peer triggers fallback timeout":
+  test "dropped PeerInput recovers via resend and sustained silence stops blocking ticks":
     var
-      peers = initPeerMesh(peerCount = 2, leaderId = 0)
       now = 30.0
+      peers = initPeerMesh(peerCount = 2, nowSec = now)
     defer:
       peers.closeAll()
 
@@ -211,7 +212,7 @@ suite "P2P lockstep synchronization and desync recovery":
       peers[0].sim.players[0].gridPos == ivec2(2, 1)
       peers[0].sim.players[1].gridPos == ivec2(10, 9)
 
-    # Next tick: peer 1 goes completely silent; peer 0 waits until `TickFallbackTimeout` then steps.
+    # Peer 1 goes silent. Peer 0 first waits for its input, then steps without it.
     now += TickInterval
     discard peers[0].stepPeer(TickInterval, now, @[moveAction(MoveRight)])
     now += TickFallbackTimeout * 0.5

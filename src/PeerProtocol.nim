@@ -22,9 +22,11 @@ type
       lastTick*: uint64
       inputs*: TickInputs[ActionNames]
       stateChecksum*: uint64
+      announcedLeaderTerm*: uint64 ## Zero for regular input, positive when claiming leadership.
     of SyncState:
       syncSeq*: uint64
       sim*: GameSim
+      syncLeaderTerm*: uint64
 
   ReceivedPeerPacket* = ReceivedUdpPacket[PeerMsg]
 
