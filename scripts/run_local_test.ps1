@@ -66,7 +66,7 @@ if (-not (Test-Path $MatchmakerBin) -or -not (Test-Path $ClientBin)) {
     exit 1
 }
 
-$RunStamp = Get-Date -Format "yyyyMMdd_HHMMSS"
+$RunStamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $LogDir = Join-Path $RootDir "logs\run_$RunStamp"
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 $MatchmakerLog = Join-Path $LogDir "matchmaker.log"

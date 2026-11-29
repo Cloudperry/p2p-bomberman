@@ -6,6 +6,7 @@ license = "MIT"
 
 srcDir = "src"
 binDir = "bin"
+skipDirs = @["nimcache", "logs"]
 namedBin["GameClient"] = "bomberman-game"
 namedBin["Matchmaker"] = "bomberman-matchmaker"
 backend = "c"

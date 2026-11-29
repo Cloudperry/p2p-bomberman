@@ -19,7 +19,7 @@ const
 when not fileExists(rlimguiCppPath):
   {.error: "Missing `src/external/rlImGui/rlImGui.cpp`. Initialize Git submodules with: git submodule update --init --recursive".}
 
-{.passC: "-I" & rlimguiPath.}
+{.passC: "-I" & quoteShell(rlimguiPath).}
 {.passC: "-DNO_FONT_AWESOME".}
 # `naylib` renames `Rectangle` and `ShowCursor` in its bundled `raylib.h` to avoid Win32 API collisions.
 {.passC: "-DRectangle=rlRectangle -DShowCursor=rlShowCursor".}
