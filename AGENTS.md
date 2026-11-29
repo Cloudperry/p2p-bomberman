@@ -10,3 +10,29 @@ references, type resolution, or Nim diagnostics), prefer them over grep or
 manual file scanning, and follow `.agents/skills/nim-mcp-tools/SKILL.md`.
 If the MCP server is not installed or unavailable in the current session, fall
 back to standard search tools and `nimble build`.
+
+## Testing
+Tests live under `tests/` and use `status-im/nim-unittest2` (`suite` / `test` /
+`check`, taking precedence over the `doAssert`-only convention in `nim-testing`).
+
+- Run all tests: `nimble test`
+- Run a single test file: `nimble c -r tests/<file>.nim` (Chronicles defaults to
+  `ERROR` in `tests/config.nims`; pass `-d:chronicles_log_level=INFO` when debugging)
+
+### Tests to Update on Architectural or Gameplay Changes
+- `tests/t_simulation_determinism.nim` — Verifies deterministic `GameSim`
+  initialization, `stepTick` execution under different `Table` input insertion
+  orders, and `currentChecksum()` agreement. Update whenever `GameSim` fields,
+  `ActionNames`/`actions`, collision/resolution order, or checksum coverage
+  changes (especially when adding core Bomberman mechanics such as bombs,
+  timers, chain explosions, destructible tiles, and powerups).
+- `tests/t_lockstep_sync.nim` — Headless multi-peer UDP integration suite whose
+  `stepPeer` helper mirrors `GameClient.update`'s `NetEvent` loop. Update
+  whenever `NetEvent`, `PeerMsg`, sub-tick/history input buffering, `SyncState`
+  recovery, bully leader election, or peer timeout/rejoin behavior changes in
+  `GameNetworking` or `GameClient`.
+- `tests/t_matchmaking_flow.nim` — End-to-end loopback test driving
+  `MatchmakerServer` (`Matchmaker.nim`) and `GameNet` from `Searching` through
+  NAT probing and UDP hole punching into `Playing`. Update whenever
+  `MatchmakerMsg`, `MatchmakerServer`, handshake readiness, or initial leader
+  selection changes.

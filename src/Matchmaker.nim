@@ -1,7 +1,7 @@
 ## Minimal matchmaking server using TCP (`std/net`) for control messaging and
 ## a raw UDP socket for NAT endpoint discovery.
 
-import std/[algorithm, os, sequtils, strformat, strutils, tables]
+import std/[algorithm, net, os, sequtils, strformat, strutils, tables]
 import pkg/[chronicles, confutils]
 import ./MatchmakerProtocol
 
@@ -10,11 +10,11 @@ logScope:
 
 const
   AppDesc = "P2P Bomberman Matchmaker Server"
-  DefaultBindHost = "0.0.0.0"
-  DefaultBindPort = 1999
-  DefaultProbePort = 0
-  ProbeWaitTimeout = 1.5
-  PendingProbeTtl = 30.0
+  DefaultBindHost* = "0.0.0.0"
+  DefaultBindPort* = 1999
+  DefaultProbePort* = 0
+  ProbeWaitTimeout* = 1.5
+  PendingProbeTtl* = 30.0
 
 type
   MatchmakerConfig = object
@@ -60,6 +60,17 @@ type
 
   Lobby = ref object
     players: seq[LobbyPlayer]
+
+  MatchmakerServer* = object ## Steppable TCP matchmaking + UDP NAT-probe server instance.
+    tcpServer*: Socket
+    probeSock*: Socket
+    tcpPort*: int
+    udpPort*: int
+    nextConnId: uint32
+    clients: seq[TcpMatchConn]
+    queues: MatchmakingQueues
+    connToLobby: Table[uint32, Lobby]
+    pendingProbes: Table[uint64, PendingProbe]
 
 proc removeFromQueues(queues: var MatchmakingQueues, connId: uint32): int =
   ## Removes `connId` from any matchmaking queue bucket and returns its lobby size (or `0`).
@@ -232,60 +243,81 @@ proc handleClientMsg(
   of ProbeAck, MatchFound, StartHolePunch, StartGame:
     discard
 
+proc initMatchmakerServer*(
+    host = DefaultBindHost,
+    port = DefaultBindPort,
+    probePort = DefaultProbePort,
+): MatchmakerServer =
+  ## Binds the TCP listen socket and UDP NAT-probe socket (`0` selects ephemeral ports).
+  let
+    requestedUdpPort = if probePort > 0: probePort else: port
+    tcpServer = newTcpListenSocket(host, port)
+    probeSock = newNonBlockingUdpSocket(host, requestedUdpPort)
+    (_, boundTcpPort) = tcpServer.getLocalAddr()
+    (_, boundUdpPort) = probeSock.getLocalAddr()
+  result = MatchmakerServer(
+    tcpServer: tcpServer,
+    probeSock: probeSock,
+    tcpPort: boundTcpPort.int,
+    udpPort: boundUdpPort.int,
+    nextConnId: 1'u32,
+  )
+
+proc close*(server: var MatchmakerServer) =
+  ## Closes all active client connections and the server's listen/probe sockets.
+  for c in server.clients:
+    c.close()
+  server.clients.setLen(0)
+  if server.tcpServer != nil:
+    server.tcpServer.close()
+    server.tcpServer = nil
+  if server.probeSock != nil:
+    server.probeSock.close()
+    server.probeSock = nil
+
+proc stepMatchmaker*(server: var MatchmakerServer, nowSec = monotonicNowSec()) =
+  ## Runs one non-blocking server tick: accepts clients, processes probes/messages, and forms lobbies.
+  while true:
+    let client = server.tcpServer.acceptClient(server.nextConnId)
+    if client == nil:
+      break
+    server.clients.add(client)
+
+  handleNatProbes(server.probeSock, server.queues, server.pendingProbes, nowSec)
+
+  var i = 0
+  while i < server.clients.len:
+    let c = server.clients[i]
+    for msg in c.pollMsgs():
+      handleClientMsg(c, msg, server.queues, server.connToLobby, server.pendingProbes, nowSec)
+    if c.closed:
+      let wasQueued = server.queues.removeFromQueues(c.id) > 0
+      let wasInLobby = c.id in server.connToLobby
+      server.connToLobby.del(c.id)
+      server.clients.del(i)
+      info "Client disconnected", connId = c.id, remote = fmt"{c.remoteHost}:{c.remotePort}",
+        wasQueued, wasInLobby
+    else:
+      inc i
+
+  for lobbySize, queue in server.queues.mpairs:
+    if queue.len >= lobbySize:
+      tryFormLobby(queue, server.connToLobby, lobbySize, nowSec)
+
+  if server.pendingProbes.len > 0:
+    prunePendingProbes(server.pendingProbes, nowSec)
+
 proc main() =
   let cfg = MatchmakerConfig.load(copyrightBanner = AppDesc)
-
-  let
-    udpPort = if cfg.probePort > 0: cfg.probePort else: cfg.port
-    tcpServer = newTcpListenSocket(cfg.host, cfg.port)
-    probeSock = newNonBlockingUdpSocket(cfg.host, udpPort)
+  var server = initMatchmakerServer(cfg.host, cfg.port, cfg.probePort)
   defer:
-    tcpServer.close()
-    probeSock.close()
+    server.close()
 
-  var
-    nextConnId = 1'u32
-    clients: seq[TcpMatchConn]
-    queues: MatchmakingQueues
-    connToLobby: Table[uint32, Lobby]
-    pendingProbes: Table[uint64, PendingProbe]
-
-  info "Matchmaker listening", tcp = fmt"{cfg.host}:{cfg.port}",
-    udpProbe = fmt"{cfg.host}:{udpPort}"
+  info "Matchmaker listening", tcp = fmt"{cfg.host}:{server.tcpPort}",
+    udpProbe = fmt"{cfg.host}:{server.udpPort}"
 
   while true:
-    let nowSec = monotonicNowSec()
-
-    while true:
-      let client = tcpServer.acceptClient(nextConnId)
-      if client == nil:
-        break
-      clients.add(client)
-
-    handleNatProbes(probeSock, queues, pendingProbes, nowSec)
-
-    var i = 0
-    while i < clients.len:
-      let c = clients[i]
-      for msg in c.pollMsgs():
-        handleClientMsg(c, msg, queues, connToLobby, pendingProbes, nowSec)
-      if c.closed:
-        let wasQueued = queues.removeFromQueues(c.id) > 0
-        let wasInLobby = c.id in connToLobby
-        connToLobby.del(c.id)
-        clients.del(i)
-        info "Client disconnected", connId = c.id, remote = fmt"{c.remoteHost}:{c.remotePort}",
-          wasQueued, wasInLobby
-      else:
-        inc i
-
-    for lobbySize, queue in queues.mpairs:
-      if queue.len >= lobbySize:
-        tryFormLobby(queue, connToLobby, lobbySize, nowSec)
-
-    if pendingProbes.len > 0:
-      prunePendingProbes(pendingProbes, nowSec)
-
+    server.stepMatchmaker()
     sleep(10)
 
 when isMainModule:

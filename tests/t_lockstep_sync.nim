@@ -1,0 +1,225 @@
+## Integration tests for multi-peer P2P UDP lockstep synchronization, sub-tick
+## input batching, packet-loss resend / fallback timeout, and leader `SyncState`
+## desync recovery.
+
+import std/[os, tables]
+import pkg/[unittest2, vmath]
+import GameNetworking, GameSimulation, Input, PeerProtocol
+
+const TestHistorySize = 64
+
+type
+  TestPeer = object
+    net: GameNet
+    sim: GameSim
+    history: ReplayBuffer[TestHistorySize, ActionNames]
+
+func moveAction(action: ActionNames): StoredAction[ActionNames] =
+  StoredAction[ActionNames](name: action, args: BoolInput(boolVal: true))
+
+proc initPeerMesh(peerCount: int, leaderId = 0): seq[TestPeer] =
+  ## Creates `peerCount` P2P peers bound to ephemeral localhost UDP ports in `Playing` phase.
+  var playerIds: seq[int]
+  for id in 0 ..< peerCount:
+    playerIds.add(id)
+    result.add(TestPeer(net: initGameNet("127.0.0.1", port = 0)))
+
+  for id in 0 ..< peerCount:
+    result[id].net.myId = id
+    result[id].net.leaderId = leaderId
+    result[id].net.leaderOrder = playerIds
+    result[id].net.phase = Playing
+    for otherId in 0 ..< peerCount:
+      if otherId != id:
+        result[id].net.peers[otherId] = PeerStatus(
+          activeAddr: EndpointAddr(
+            host: "127.0.0.1",
+            port: result[otherId].net.peerSock.boundPort,
+          ),
+          heardFromPeer: true,
+          recvHandshake: true,
+          ackHandshake: true,
+        )
+    result[id].sim.initSimulation(playerIds)
+    result[id].net.recordChecksum(
+      result[id].sim.simTick,
+      result[id].sim.currentChecksum(),
+    )
+
+proc closeAll(peers: var openArray[TestPeer]) =
+  for peer in peers.mitems:
+    peer.net.close()
+
+proc stepPeer(
+  peer: var TestPeer,
+  dt: float,
+  nowSec: float,
+  pendingInputs: TickInputs[ActionNames] = @[],
+): seq[NetEvent] =
+  ## Mirrors `GameClient.update`'s `NetEvent` loop for headless integration testing.
+  var frameData = FrameData(pendingInputs: pendingInputs)
+  result = peer.net.updateNetwork(
+    peer.sim.simTick,
+    peer.sim.currentChecksum(),
+    frameData.pendingInputs,
+    dt,
+    nowSec = nowSec,
+  )
+  for event in result:
+    case event
+    of MatchStarted(playerIds):
+      peer.history.clear()
+      peer.sim.initSimulation(playerIds)
+      peer.net.recordChecksum(peer.sim.simTick, peer.sim.currentChecksum())
+    of StateSynced(syncedSim):
+      peer.sim = syncedSim
+      peer.net.recordChecksum(peer.sim.simTick, peer.sim.currentChecksum())
+    of SyncRequested:
+      peer.net.broadcastSyncState(peer.sim)
+    of TickReady(inputsForTick):
+      peer.history.push(inputsForTick.getOrDefault(peer.net.myId))
+      peer.sim.stepTick(frameData, inputsForTick)
+      peer.net.recordChecksum(peer.sim.simTick, peer.sim.currentChecksum())
+
+proc pumpLockstepTick(peers: var openArray[TestPeer], nowSec: var float) =
+  ## Advances one full lockstep tick across all `peers` and delivers loopback UDP packets.
+  nowSec += TickInterval
+  for peer in peers.mitems:
+    discard peer.stepPeer(TickInterval, nowSec)
+  sleep(2)
+  for peer in peers.mitems:
+    discard peer.stepPeer(0.0, nowSec)
+
+suite "P2P lockstep synchronization and desync recovery":
+  test "3-peer lockstep batches sub-tick frame inputs and converges":
+    var
+      peers = initPeerMesh(peerCount = 3, leaderId = 0)
+      now = 10.0
+    defer:
+      peers.closeAll()
+
+    # Simulate 4 render frames (20ms each = 80ms `TickInterval`).
+    # Inputs are pressed on early sub-tick frames and followed by idle render frames.
+    let subFrameDt = TickInterval / 4.0
+    for frame in 0 ..< 4:
+      now += subFrameDt
+      let
+        p0In = if frame == 0: @[moveAction(MoveRight)] else: @[]
+        p1In = if frame == 1: @[moveAction(MoveLeft)] else: @[]
+        p2In = if frame == 2: @[moveAction(MoveUp)] else: @[]
+      discard peers[0].stepPeer(subFrameDt, now, p0In)
+      discard peers[1].stepPeer(subFrameDt, now, p1In)
+      discard peers[2].stepPeer(subFrameDt, now, p2In)
+
+    sleep(2)
+    for peer in peers.mitems:
+      discard peer.stepPeer(0.0, now)
+
+    check:
+      peers[0].sim.simTick == 1
+      peers[1].sim == peers[0].sim
+      peers[2].sim == peers[0].sim
+      peers[1].sim.currentChecksum() == peers[0].sim.currentChecksum()
+      peers[2].sim.currentChecksum() == peers[0].sim.currentChecksum()
+      peers[0].sim.players[0].gridPos == ivec2(2, 1)
+      peers[0].sim.players[1].gridPos == ivec2(10, 9)
+      peers[0].sim.players[2].gridPos == ivec2(11, 1) # blocked by top border wall
+      peers[0].history.lastWritten == @[moveAction(MoveRight)]
+      peers[1].history.lastWritten == @[moveAction(MoveLeft)]
+
+  test "leader detects follower desync and heals state via SyncState":
+    var
+      peers = initPeerMesh(peerCount = 3, leaderId = 0)
+      now = 20.0
+    defer:
+      peers.closeAll()
+
+    peers.pumpLockstepTick(now)
+    peers.pumpLockstepTick(now)
+    check peers[0].sim.simTick == 2
+
+    # Corrupt follower 1 right before the next lockstep tick so leader and followers
+    # step 2 -> 3 simultaneously while follower 1 reports a bad tick-2 checksum.
+    peers[1].sim.players[1].gridPos = ivec2(5, 5)
+
+    now += TickInterval
+    discard peers[0].stepPeer(TickInterval, now, @[moveAction(MoveDown)])
+    discard peers[1].stepPeer(TickInterval, now)
+    discard peers[2].stepPeer(TickInterval, now)
+
+    sleep(2)
+    # Leader receives follower 1's mismatched checksum, steps 2 -> 3, and broadcasts `SyncState`.
+    for peer in peers.mitems:
+      discard peer.stepPeer(0.0, now)
+    sleep(2)
+    # Follower 1 receives and applies `SyncState` from the leader.
+    for peer in peers.mitems:
+      discard peer.stepPeer(0.0, now)
+
+    check:
+      peers[0].sim.simTick == 3
+      peers[1].sim == peers[0].sim
+      peers[2].sim == peers[0].sim
+      peers[1].sim.currentChecksum() == peers[0].sim.currentChecksum()
+
+    # Also verify rollback when a follower's `simTick` runs ahead of the leader.
+    peers[1].sim.simTick = 6
+    peers[1].sim.players[0].gridPos = ivec2(9, 9)
+    peers[0].net.broadcastSyncState(peers[0].sim)
+    sleep(2)
+    discard peers[1].stepPeer(0.0, now)
+
+    check:
+      peers[1].sim.simTick == 3
+      peers[1].sim == peers[0].sim
+
+    # Subsequent lockstep ticks continue cleanly without re-desyncing.
+    peers.pumpLockstepTick(now)
+    check:
+      peers[0].sim.simTick == 4
+      peers[1].sim == peers[0].sim
+      peers[2].sim == peers[0].sim
+
+  test "dropped PeerInput recovers via resend and silent peer triggers fallback timeout":
+    var
+      peers = initPeerMesh(peerCount = 2, leaderId = 0)
+      now = 30.0
+    defer:
+      peers.closeAll()
+
+    # Peer 0 reaches `TickInterval` slightly ahead of peer 1, and peer 0's initial
+    # UDP `PeerInput(0)` packet is lost in transit. (Once `PeerInput` carries N ticks
+    # of history from `ReplayBuffer`, also test asymmetric loss after a peer steps.)
+    now += TickInterval
+    discard peers[0].stepPeer(TickInterval, now, @[moveAction(MoveRight)])
+    discard peers[1].stepPeer(TickInterval * 0.5, now, @[moveAction(MoveLeft)])
+    sleep(1)
+    discard peers[1].net.peerSock.pollPeerPackets() # drop peer 0's initial UDP packet
+
+    # Advance by `InputResendInterval` (50ms << 500ms fallback timeout):
+    # peer 0 resends `PeerInput(0)`, peer 1 finishes its tick, and both converge.
+    now += InputResendInterval
+    discard peers[0].stepPeer(0.0, now)
+    sleep(1)
+    discard peers[1].stepPeer(TickInterval * 0.5, now)
+    sleep(2)
+    discard peers[0].stepPeer(0.0, now)
+
+    check:
+      peers[0].sim.simTick == 1
+      peers[1].sim == peers[0].sim
+      peers[0].sim.players[0].gridPos == ivec2(2, 1)
+      peers[0].sim.players[1].gridPos == ivec2(10, 9)
+
+    # Next tick: peer 1 goes completely silent; peer 0 waits until `TickFallbackTimeout` then steps.
+    now += TickInterval
+    discard peers[0].stepPeer(TickInterval, now, @[moveAction(MoveRight)])
+    now += TickFallbackTimeout * 0.5
+    discard peers[0].stepPeer(0.0, now)
+    check peers[0].sim.simTick == 1
+
+    now += TickFallbackTimeout
+    discard peers[0].stepPeer(0.0, now)
+    check:
+      peers[0].sim.simTick == 2
+      peers[0].sim.players[0].gridPos == ivec2(3, 1)

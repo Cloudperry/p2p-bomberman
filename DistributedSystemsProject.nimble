@@ -18,6 +18,7 @@ requires "https://github.com/treeform/vmath"
 requires "https://github.com/treeform/flatty#9c3f14cc287890b742196b4f0f74f0b9faab29cb"
 requires "https://github.com/status-im/nim-confutils"
 requires "https://github.com/status-im/nim-chronicles"
+requires "https://github.com/status-im/nim-unittest2"
 
 task gendocs, "Generate documentation for the source modules":
   exec "nimble doc --project --index:on --outdir:docs/generated src/GameClient.nim"
