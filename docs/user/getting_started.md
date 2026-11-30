@@ -1,12 +1,27 @@
 # Getting Started
 
-This guide explains how to build and run the P2P Bomberman Base game client and matchmaking server.
+This guide explains how to clone, build, and run the P2P Bomberman Base game client and matchmaking server.
 
 ## Prerequisites
 
+- **Git** (submodules are required to build the game client)
 - **Nim >= 2.4.0** and **Nimble** (e.g., installed via `choosenim`)
 - On **Linux**, see [Linux Build & Runtime Dependencies](linux_dependencies.md) for required system packages (C/C++ toolchain, X11, and OpenGL libraries).
 - On **Windows**, see [Windows Build & Runtime Dependencies](windows_dependencies.md) for toolchain, OpenGL driver, and firewall notes.
+
+## Cloning & Submodules
+
+Clone the repository with `--recurse-submodules` so `src/external/rlImGui` is checked out automatically:
+
+```sh
+git clone --recurse-submodules https://github.com/Cloudperry/p2p-bomberman.git
+```
+
+If you already cloned without `--recurse-submodules` (or pulled submodule updates), run:
+
+```sh
+git submodule update --init --recursive
+```
 
 ## Building
 
