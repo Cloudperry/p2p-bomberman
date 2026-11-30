@@ -199,6 +199,27 @@ proc leaveQueue*(net: var GameNet) =
   info "Left matchmaking queue", topics = "mm", host = net.serverHost,
     tcp = net.serverAddr
 
+proc returnToIdle*(net: var GameNet) =
+  ## Ends the current match and clears its state while keeping the UDP socket reusable.
+  if net.serverConn != nil:
+    net.serverConn.close()
+    net.serverConn = nil
+  net.phase = Idle
+  net.probeConfirmed = false
+  net.probeToken = 0
+  net.readySent = false
+  net.myId = 0
+  net.leaderId = 0
+  net.leaderOrder.setLen(0)
+  net.peers.clear()
+  net.sentLocalTick = false
+  net.tickAccum = 0.0
+  net.queuedInputs.setLen(0)
+  net.tickInputs.clear()
+  net.localChecksums.clear()
+  net.nextSyncSeq = 0
+  net.lastAppliedSyncSeq = 0
+
 proc close*(net: var GameNet) =
   ## Closes both the P2P UDP socket and the matchmaker TCP connection if open.
   net.peerSock.close()

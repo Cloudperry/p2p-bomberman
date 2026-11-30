@@ -2,7 +2,7 @@
 ## (`Input`), Raylib rendering (`naylib` + `vmath`), Dear ImGui matchmaking UI
 ## (`imguin` + `RlImGui`), and main loop driving `GameNetworking` and `GameSimulation`.
 
-import std/[strformat, tables]
+import std/[options, strformat, tables]
 import pkg/raylib except Vec2, Vec3, Vec4, Ivec2, Ivec3, Ivec4
 import pkg/[confutils, vmath]
 import pkg/imguin/[cimgui, simple]
@@ -18,6 +18,7 @@ const
   DefaultProbePort = 0
   DefaultP2pPort = 0
   LocalInputHistorySize = 1024 ## ~82s at 12.5 Hz, sized for future batched replay disk writes.
+  GameOverDuration = 3.0
 
   PlayerColors: array[4, ColorTuple] = [
     (66, 158, 245),
@@ -58,6 +59,8 @@ type
     net: GameNet
     selectedLobbySize: cint
     inputHistory: ReplayBuffer[LocalInputHistorySize, ActionNames]
+    winnerId: Option[int]
+    gameOverRemaining: float
 
 const
   buttonActions: InputsToActions[ActionNames, KeyboardKey] = {
@@ -76,12 +79,23 @@ proc initGameClient(host: string, port: int, probePort: int, p2pPort: int): Game
   GameClientState(
     net: initGameNet(host, port, probePort, p2pPort),
     selectedLobbySize: MinLobbySize.cint,
+    winnerId: none(int),
   )
 
 proc deinit(client: var GameClientState) =
   client.net.close()
 
 proc update(client: var GameClientState, dt: float) =
+  if client.winnerId.isSome:
+    client.gameOverRemaining -= dt
+    if client.gameOverRemaining <= 0.0:
+      client.net.returnToIdle()
+      client.sim = GameSim()
+      client.inputHistory.clear()
+      client.winnerId = none(int)
+      client.gameOverRemaining = 0.0
+    return
+
   var frameData = FrameData()
 
   # Collect local inputs for this render frame
@@ -104,6 +118,8 @@ proc update(client: var GameClientState, dt: float) =
     of MatchStarted(playerIds):
       client.inputHistory.clear()
       client.sim.initSimulation(playerIds)
+      client.winnerId = none(int)
+      client.gameOverRemaining = 0.0
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
     of StateSynced(syncedSim):
       # Set game state to state received from leader
@@ -116,6 +132,11 @@ proc update(client: var GameClientState, dt: float) =
       client.inputHistory.push(inputsForTick.getOrDefault(client.net.myId))
       client.sim.stepTick(frameData, inputsForTick)
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+
+  if client.net.phase == Playing:
+    client.winnerId = client.sim.winnerId()
+    if client.winnerId.isSome:
+      client.gameOverRemaining = GameOverDuration
 
 proc drawPlaying(client: GameClientState, winW, winH: int) =
   var playerAlive = false
@@ -145,7 +166,7 @@ proc drawPlaying(client: GameClientState, winW, winH: int) =
         py = originY + y * tileSize
         cellColor: ColorTuple =
           if not isWalkable(ivec2(x, y)):
-            (58, 64, 76)
+            (90, 90, 115)
           elif (x + y) mod 2 == 0:
             (38, 43, 52)
           else:
@@ -192,6 +213,15 @@ proc drawPlaying(client: GameClientState, winW, winH: int) =
       elif p.id == client.net.leaderId: fmt"P{p.id}*"
       else: fmt"P{p.id}"
     drawText(tag, px + 4, py + 4, 16, RayWhite)
+    
+  if client.winnerId.isSome:
+    drawText(
+      fmt"Player {client.winnerId.get} wins!",
+      winW div 2 - 100,
+      winH div 2,
+      36,
+      RayWhite,
+    )
 
 proc drawMatchmakingUi(client: var GameClientState, winW, winH: int) =
   let

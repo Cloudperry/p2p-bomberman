@@ -1,7 +1,7 @@
 ## Unit tests for deterministic `GameSimulation` execution and checksumming
 ## across different player/packet arrival orders.
 
-import std/tables
+import std/[options, tables]
 import pkg/[unittest2, vmath]
 import GameSimulation, Input
 
@@ -12,6 +12,35 @@ func dropBombAction(): StoredAction[ActionNames] =
   StoredAction[ActionNames](name: DropBomb, args: BoolInput(boolVal: true))
 
 suite "GameSimulation determinism":
+  test "sole survivor wins and the completed simulation stays frozen":
+    var sim: GameSim
+    sim.initSimulation([0, 1])
+    sim.players[0].isAlive = false
+    sim.players[1].gridPos = ivec2(5, 1)
+    sim.bombs.add(Bomb(
+      ownerId: 1,
+      gridPos: ivec2(5, 1),
+      detonatesAtTick: sim.simTick + 1,
+    ))
+    let winnerPos = sim.players[1].gridPos
+    var frameData = FrameData()
+
+    check:
+      sim.winnerId() == some(1)
+      sim.players[1].isAlive
+
+    sim.stepTick(frameData, {1: @[moveAction(MoveRight)]}.toTable)
+
+    check:
+      sim.simTick == 1
+      sim.winnerId() == some(1)
+      sim.players[1].gridPos == winnerPos
+      sim.players[1].isAlive
+      sim.bombs.len == 1
+
+    sim.players[1].isAlive = false
+    check sim.winnerId().isNone
+
   test "initSimulation produces identical state regardless of playerIds order":
     var
       simForward: GameSim

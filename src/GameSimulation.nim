@@ -1,7 +1,7 @@
 ## Deterministic grid simulation for the P2P Bomberman base game.
 ## Independent of Raylib rendering and socket/network transport.
 
-import std/[algorithm, hashes, sequtils, tables]
+import std/[algorithm, hashes, options, sequtils, tables]
 import pkg/vmath
 import ./Input
 
@@ -125,6 +125,18 @@ func currentChecksum*(sim: GameSim): uint64 =
       h = h !& hash(cell.y)
   result = cast[uint64](!$h)
 
+func winnerId*(sim: GameSim): Option[int] =
+  ## Returns the sole living player's ID, or `none` when the game has no winner.
+  var aliveCount = 0
+  for player in sim.players:
+    if player.isAlive:
+      inc aliveCount
+      if aliveCount > 1:
+        return none(int)
+      result = some(player.id)
+  if aliveCount != 1:
+    result = none(int)
+
 func blastCells*(origin: IVec2): seq[IVec2] =
   ## Returns the bomb cell and its unobstructed cardinal blast cells.
   result.add(origin)
@@ -160,6 +172,10 @@ proc stepTick*(
 ) =
   ## Advances the simulation by one deterministic tick using each player's `TickInputs`
   ## and `frameData` as scratch playback state.
+  if sim.winnerId().isSome:
+    inc sim.simTick
+    return
+
   frameData.movePlayer = newSeq[IVec2](sim.players.len)
   frameData.dropBomb = newSeq[bool](sim.players.len)
   for i, p in sim.players:

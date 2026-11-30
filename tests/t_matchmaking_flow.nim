@@ -87,3 +87,11 @@ suite "Matchmaking to P2P gameplay flow":
       clientA.sim.simTick == 1
       clientB.sim.simTick == 1
       clientA.sim.currentChecksum() == clientB.sim.currentChecksum()
+
+    clientA.net.returnToIdle()
+    clientB.net.returnToIdle()
+    check:
+      clientA.net.phase == Idle
+      clientB.net.phase == Idle
+      not clientA.net.allPeersHandshaked()
+      not clientB.net.allPeersHandshaked()
