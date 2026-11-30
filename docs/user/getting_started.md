@@ -33,18 +33,18 @@ nimble build
 
 This builds two executables into `bin/`:
 
-- `bin/matchmaker` (or `bin\matchmaker.exe` on Windows) — TCP matchmaking and UDP NAT-probe server.
-- `bin/distributed-systems` (or `bin\distributed-systems.exe` on Windows) — Raylib + Dear ImGui desktop game client.
+- `bin/bomberman-matchmaker` (or `bin\bomberman-matchmaker.exe` on Windows) — TCP matchmaking and UDP NAT-probe server.
+- `bin/bomberman-game` (or `bin\bomberman-game.exe` on Windows) — Raylib + Dear ImGui desktop game client.
 
 ## Running the Matchmaker Server
 
 Start the matchmaker on a host reachable by all players (defaults to TCP `0.0.0.0:1999` and UDP NAT-probe port `1999`):
 
 ```sh
-./bin/matchmaker
+./bin/bomberman-matchmaker
 ```
 
-Common options (`./bin/matchmaker --help` for the full list):
+Common options (`./bin/bomberman-matchmaker --help` for the full list):
 
 - `--host=0.0.0.0` (`-H`) — Bind interface address.
 - `--port=1999` (`-p`) — TCP port for matchmaking control messages.
@@ -55,16 +55,16 @@ Common options (`./bin/matchmaker --help` for the full list):
 Start the client (connects to `127.0.0.1:1999` by default):
 
 ```sh
-./bin/distributed-systems
+./bin/bomberman-game
 ```
 
 To connect to a remote matchmaker:
 
 ```sh
-./bin/distributed-systems --host=192.168.1.10 --port=1999
+./bin/bomberman-game --host=192.168.1.10 --port=1999
 ```
 
-Common options (`./bin/distributed-systems --help` for the full list):
+Common options (`./bin/bomberman-game --help` for the full list):
 
 - `--host=127.0.0.1` (`-H`) — Matchmaker IP address or hostname.
 - `--port=1999` (`-p`) — Matchmaker TCP port.

@@ -2,8 +2,8 @@
 
 Linux-only system dependencies for building and running the project, excluding Nim itself and Nimble-installed packages.
 
-- **`matchmaker` (Server):** Needs only the C toolchain/runtime (`glibc`, `libm`) — runs headless with no graphics or C++ dependencies.
-- **`distributed-systems` (Client):** Additionally needs C++ (`imguin` / `rlImGui`) and X11 + OpenGL 3.3 (`naylib` / Raylib).
+- **`bomberman-matchmaker` (Server):** Needs only the C toolchain/runtime (`glibc`, `libm`) — runs headless with no graphics or C++ dependencies.
+- **`bomberman-game` (Client):** Additionally needs C++ (`imguin` / `rlImGui`) and X11 + OpenGL 3.3 (`naylib` / Raylib).
 
 ---
 

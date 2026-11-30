@@ -31,7 +31,7 @@ git submodule update --init --recursive
 
 ## Layout
 
-- `DistributedSystemsProject.nimble` — Package metadata, dependencies, and build targets (`distributed-systems`, `matchmaker`)
+- `DistributedSystemsProject.nimble` — Package metadata, dependencies, and build targets (`bomberman-game`, `bomberman-matchmaker`)
 - `config.nims` — Shared Nim compiler settings
 - `src/NetCommon.nim` — Shared UDP endpoint types, IPv4 resolution, and generic non-blocking UDP socket helpers
 - `src/CompactFlatty.nim` — Compact integer-width enum serialization overrides for `flatty`
@@ -69,10 +69,10 @@ Or run the binaries manually:
 
 ```sh
 # Terminal 1: matchmaker server (TCP + UDP probe on 0.0.0.0:1999 by default)
-./bin/matchmaker
+./bin/bomberman-matchmaker
 
 # Terminal 2+: game clients (connect to 127.0.0.1:1999 by default)
-./bin/distributed-systems --host=127.0.0.1 --port=1999
+./bin/bomberman-game --host=127.0.0.1 --port=1999
 ```
 
 Use `--help` on either binary to see all CLI options.
