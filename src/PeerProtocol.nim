@@ -3,8 +3,9 @@
 
 import std/net
 import ./[NetCommon, Input, GameSimulation]
+from ./CompactFlatty import VarUInt64
 
-export NetCommon
+export NetCommon, VarUInt64
 
 const
   MaxUdpPacketBytes* = 1400
@@ -22,11 +23,11 @@ type
       lastTick*: uint64
       inputs*: TickInputs[ActionNames]
       stateChecksum*: uint64
-      announcedLeaderTerm*: uint64 ## Zero for regular input, positive when claiming leadership.
+      announcedLeaderTerm*: VarUInt64 ## Zero for regular input, positive when claiming leadership.
     of SyncState:
       syncSeq*: uint64
       sim*: GameSim
-      syncLeaderTerm*: uint64
+      syncLeaderTerm*: VarUInt64
 
   ReceivedPeerPacket* = ReceivedUdpPacket[PeerMsg]
 

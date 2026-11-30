@@ -42,7 +42,6 @@ type
   PeerConnectionState {.pure.} = enum
     Responsive
     Disconnected
-    GraceExpired
 
   PeerStatus* = object ## Endpoint, handshake, and liveness state for a remote peer.
     candidates*: seq[EndpointAddr]
@@ -281,7 +280,7 @@ proc broadcastSyncState*(net: var GameNet, sim: GameSim) =
     senderId: net.myId,
     syncSeq: net.nextSyncSeq,
     sim: sim,
-    syncLeaderTerm: net.leaderTerm,
+    syncLeaderTerm: VarUInt64(net.leaderTerm),
   ))
 
 func allInputsReadyForCurrentTick(net: GameNet, simTick: uint64): bool =
@@ -298,19 +297,22 @@ func allInputsReadyForCurrentTick(net: GameNet, simTick: uint64): bool =
 
 proc updatePeerLiveness(net: var GameNet, nowSec: float) =
   for peerId, status in net.peers.mpairs:
-    let silence = nowSec - status.lastHeard
-    case status.connectionState
-    of Responsive:
-      if silence >= PeerDisconnectTimeout:
-        status.connectionState = Disconnected
-        warn "Peer disconnected; missing inputs count as empty", topics = "sync", peerId
-    of Disconnected:
-      if silence >= PeerDisconnectTimeout + DisconnectGracePeriod:
-        status.connectionState = GraceExpired
-        warn "Peer disconnect grace period expired", topics = "sync", peerId
-        # TODO: Kick the disconnected peer and eliminate their player from the match.
-    of GraceExpired:
-      discard
+    if status.connectionState == Responsive and nowSec - status.lastHeard >= PeerDisconnectTimeout:
+      status.connectionState = Disconnected
+      warn "Peer disconnected; missing inputs count as empty", topics = "sync", peerId
+
+proc expireSilentPeers(net: var GameNet, nowSec: float) =
+  var expired: seq[int]
+  for peerId, status in net.peers.pairs:
+    if nowSec - status.lastHeard >= PeerDisconnectTimeout + DisconnectGracePeriod:
+      expired.add(peerId)
+  for peerId in expired:
+    net.peers.del(peerId)
+    for inputsForTick in net.tickInputs.mvalues:
+      inputsForTick.del(peerId)
+    # TODO: Call the simulation's player kill function for peerId once it lands on main.
+    warn "Peer disconnect grace period expired; ignoring peer for the rest of the match",
+      topics = "sync", peerId
 
 proc setLeader(net: var GameNet, playerId: int, term: uint64) =
   let previousLeaderId = net.leaderId
@@ -352,7 +354,7 @@ proc broadcastLocalInput(
     lastTick: tick,
     inputs: inputs,
     stateChecksum: checksum,
-    announcedLeaderTerm: announcedTerm,
+    announcedLeaderTerm: VarUInt64(announcedTerm),
   ))
 
 proc updateMatchmaking(
@@ -499,8 +501,8 @@ proc handlePeerPackets(
 
     of PeerInput(lastTick, inputs, stateChecksum, announcedLeaderTerm):
       if sid in net.peers:
-        if net.phase == Playing and announcedLeaderTerm != 0:
-          net.handleLeaderAnnouncement(sid, announcedLeaderTerm)
+        if net.phase == Playing and uint64(announcedLeaderTerm) != 0:
+          net.handleLeaderAnnouncement(sid, uint64(announcedLeaderTerm))
         if lastTick >= activeTick:
           if lastTick notin net.tickInputs:
             net.tickInputs[lastTick] = default(Table[int, TickInputs[ActionNames]])
@@ -517,7 +519,7 @@ proc handlePeerPackets(
 
     of SyncState(syncSeq, syncedSim, syncLeaderTerm):
       if net.phase == Playing and sid in net.peers and sid == net.leaderId and
-          syncLeaderTerm == net.leaderTerm and
+          uint64(syncLeaderTerm) == net.leaderTerm and
           syncSeq > net.lastAppliedSyncSeq:
         let syncedChecksum = syncedSim.currentChecksum()
         warn "Applying SyncState from leader", topics = "sync",
@@ -630,6 +632,9 @@ proc updateNetwork*(
     activeTick = simTick
     activeChecksum = simChecksum
     syncRequested = false
+  # Late packets cannot extend an already expired grace period.
+  if net.phase == Playing:
+    net.expireSilentPeers(nowSec)
   net.handlePeerPackets(activeTick, activeChecksum, nowSec, result, syncRequested)
   case net.phase
   of Idle:
