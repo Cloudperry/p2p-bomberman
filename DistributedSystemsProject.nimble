@@ -6,8 +6,8 @@ license = "MIT"
 
 srcDir = "src"
 binDir = "bin"
-namedBin["GameClient"] = "distributed-systems"
-namedBin["Matchmaker"] = "matchmaker"
+namedBin["GameClient"] = "bomberman-game"
+namedBin["Matchmaker"] = "bomberman-matchmaker"
 backend = "c"
 
 # Dependencies

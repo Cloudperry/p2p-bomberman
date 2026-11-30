@@ -6,7 +6,8 @@ import std/[strformat, tables]
 import pkg/raylib except Vec2, Vec3, Vec4, Ivec2, Ivec3, Ivec4
 import pkg/[confutils, vmath]
 import pkg/imguin/[cimgui, simple]
-import ./[GameSimulation, GameNetworking, Input, RaylibConverters, RlImGui]
+import ./[GameSimulation, GameNetworking, Input, RaylibConverters]
+import ./external/RlImGui
 
 const
   WindowWidth = 960

@@ -1,71 +1,117 @@
-# P2P Bomberman Base (Distributed Systems Project)
+# P2P Bomberman (Distributed Systems Project)
 
-Minimalistic base for a grid-based P2P Bomberman-style game using:
+A multiplayer grid-based Bomberman prototype built for the Distributed Systems course. The system combines a **lightweight matchmaking and NAT-discovery server** with a **decentralized full-mesh peer-to-peer (P2P) lockstep simulation**, allowing 2+ game nodes across separate machines or networks to maintain a synchronized shared game state without routing gameplay traffic through a central server.
 
-- [Paycei/naylib](https://github.com/Paycei/naylib) for windowing and 2D rendering
-- [dinau/imguin](https://github.com/dinau/imguin) + `rlImGui` for Dear ImGui matchmaking/debug UI
-- [treeform/vmath](https://github.com/treeform/vmath) for vector math
-- [treeform/flatty](https://github.com/treeform/flatty) for binary message serialization
-- TCP (`std/net`) for client-server matchmaking and raw UDP (`std/net`) for NAT endpoint discovery
-- Raw UDP (`std/net`) for ICE-style peer-to-peer hole punching, handshaking, and gameplay state sync
-- `Input.nim` (adapted from `nim-fps-game`) for grid-based player movement
-- [status-im/nim-confutils](https://github.com/status-im/nim-confutils) for CLI argument parsing
-- [status-im/nim-chronicles](https://github.com/status-im/nim-chronicles) for structured logging
+## System Architecture
 
-## Layout
+The system is written in Nim using raw TCP and non-blocking UDP sockets (`std/net`), with Raylib (and a Dear ImGui overlay) providing a minimal 2D graphical interface for the game client.
 
-- `DistributedSystemsProject.nimble` — Package metadata, dependencies, and build targets (`distributed-systems`, `matchmaker`)
-- `config.nims` — Shared Nim compiler settings
-- `src/NetCommon.nim` — Shared UDP endpoint types, IPv4 resolution, and generic non-blocking UDP socket helpers
-- `src/MatchmakerProtocol.nim` — Client-matchmaker TCP messages, length-prefixed framing, and UDP NAT-probe messages
-- `src/PeerProtocol.nim` — Raw UDP peer-to-peer protocol (hole punch, handshake, inputs/checksums, leader sync)
-- `src/GameSimulation.nim` — Deterministic grid simulation state and tick logic
-- `src/GameNetworking.nim` — Client matchmaking connection, ICE hole punching, and lockstep P2P tick synchronization
-- `src/GameClient.nim` — Desktop game client with CLI flags, keyboard input, Raylib rendering, and Dear ImGui matchmaking UI
-- `src/RlImGui.nim` & `src/rlimgui/` — `rlImGui` C++ backend and Nim wrapper bridging `naylib` and `imguin`
-- `src/Input.nim` — Action-mapped input system adapted from `nim-fps-game`
-- `src/RaylibConverters.nim` — Implicit conversions between Nim/`vmath` types and Raylib types
-- `src/Matchmaker.nim` — Matchmaking server pairing players by requested lobby size and coordinating NAT hole punching
-- `scripts/` — Local multi-client testing scripts for Linux (`run_local_test.sh`) and Windows (`run_local_test.ps1`)
-- `docs/` — Project documentation split into `user/` and `dev/` (including planning documents)
+### Node Roles & Session Lifecycle
+1. **Matchmaker & NAT-Probe Server (`bomberman-matchmaker`)** — Listens on TCP for lobby queueing and session coordination, and on UDP for public NAT endpoint discovery. It only participates during lobby setup and disconnects from the critical path once gameplay begins.
+2. **Game Clients (`bomberman-game`)** — Each game client acts as a game node in the P2P mesh and progresses through four phases (`Idle` → `Searching` → `HolePunching` → `Playing`):
+   - **Discovery & Lobby Pairing (`Searching`)**: Clients open a TCP control connection to the matchmaker and send UDP probe packets so the server learns both their LAN address and their public NAT-mapped address.
+   - **NAT Traversal & Readiness (`HolePunching`)**: Once enough players queue for the requested lobby size, the matchmaker distributes all peers' LAN + public UDP candidate endpoints. Game nodes perform ICE-style UDP hole punching and bidirectional handshakes directly with every other peer, measure pairwise RTT, and report readiness (`PeerReady`) back to the matchmaker.
+   - **Leader Selection & Gameplay Start (`Playing`)**: Once all peers are ready, the matchmaker computes a deterministic leader preference order ranked by lowest average peer RTT (`StartGame`) and starts the match. Gameplay then runs directly peer-to-peer over a full UDP mesh (`N` game nodes each exchanging datagrams with all `N - 1` other nodes).
 
-## Quick Start
+### Distributed Systems Properties
+- **Shared Replicated State**: Every game node maintains a full local copy of the deterministic arena and player state (`GameSim`) and logs key matchmaking, NAT traversal, and synchronization events.
+- **Synchronization & Consistency**: Gameplay advances in discrete lockstep ticks. Game nodes broadcast their per-tick player actions (`PeerInput`) over UDP; once inputs for tick `T` arrive from all peers, every game node executes the exact same deterministic tick transition.
+- **Consensus / Leader Coordination & Desync Recovery**: Every `PeerInput` includes a 64-bit state checksum of the sender's simulation. The elected session leader compares peer checksums against its local tick history and broadcasts an authoritative `SyncState` snapshot (`syncSeq` + `GameSim`) if state divergence is detected.
+- **Packet Loss & Stall Handling**: Unacknowledged tick inputs are periodically retransmitted over UDP. If a peer stalls or drops out past the tick timeout, remaining game nodes advance via a bounded fallback timeout rather than deadlocking the session.
+
+---
+
+## Codebase Overview
+
+If you are new to the repository or reviewing the implementation, start from the two **program entry points** (`src/GameClient.nim` and `src/Matchmaker.nim`), which wire together the core networking and simulation modules:
+
+### Program Entry Points
+- **[`src/GameClient.nim`](src/GameClient.nim)** (`bomberman-game`) — Game client executable: CLI configuration, Raylib 2D arena rendering, Dear ImGui lobby/network status UI, keyboard input capture, and the main loop connecting `GameNetworking` events to `GameSimulation`.
+- **[`src/Matchmaker.nim`](src/Matchmaker.nim)** (`bomberman-matchmaker`) — Headless matchmaker executable: non-blocking TCP server and UDP NAT-probe listener that groups queued players by lobby size, initiates UDP hole punching, and computes the RTT-ranked initial leader order.
+
+### Core Distributed & Gameplay Logic
+- **[`src/GameNetworking.nim`](src/GameNetworking.nim)** — Client-side distributed state machine (`Searching` → `HolePunching` → `Playing`): NAT probe registration, ICE-style UDP candidate probing and RTT handshakes, lockstep per-tick input buffering and retransmission, tick fallback timeouts, and leader checksum verification / `SyncState` recovery.
+- **[`src/GameSimulation.nim`](src/GameSimulation.nim)** — Headless deterministic grid simulation (`GameSim`), player action resolution (`stepTick`), arena walkability rules, and 64-bit state checksum calculation (`currentChecksum`).
+
+### Wire Protocols & Socket Transport
+- **[`src/PeerProtocol.nim`](src/PeerProtocol.nim)** — Peer-to-peer UDP datagram messages (`HolePunch`, `Handshake`, `PeerInput`, `SyncState`) and non-blocking P2P socket polling.
+- **[`src/MatchmakerProtocol.nim`](src/MatchmakerProtocol.nim)** — Client–matchmaker length-prefixed TCP messages (`FindGame`, `MatchFound`, `StartHolePunch`, `PeerReady`, `StartGame`, …) and UDP NAT-probe packets (`ProbeRegister`, `ProbeKeepAlive`).
+- **[`src/NetCommon.nim`](src/NetCommon.nim)** — Shared IPv4/IPv6 endpoint types, ICE candidate deduplication, monotonic clock helpers, and non-blocking UDP send/receive primitives.
+
+> **Supporting helpers & external code:** Low-level plumbing lives in [`src/Input.nim`](src/Input.nim) and [`src/CircularBuffer.nim`](src/CircularBuffer.nim) (action input encoding and ring buffer), [`src/CompactFlatty.nim`](src/CompactFlatty.nim) and [`src/RaylibConverters.nim`](src/RaylibConverters.nim) (binary enum serialization and Raylib type conversions), and `src/external/` (`rlImGui` Git submodule bridging Raylib and Dear ImGui).
+
+---
+
+## Cloning, Building & Running
+
+### 1. Clone the Repository (Including Submodules)
+
+The game client uses a Git submodule under `src/external/rlImGui`. Clone with `--recurse-submodules`:
+
+```sh
+git clone --recurse-submodules https://github.com/Cloudperry/p2p-bomberman.git
+```
+
+If you already cloned without `--recurse-submodules` (or pulled submodule updates), initialize submodules from the repository root:
+
+```sh
+git submodule update --init --recursive
+```
+
+### 2. Build
+
+Requires Nim (`>= 2.4.0`) and system C/C++ + OpenGL libraries for Raylib (see [Linux](docs/user/linux_dependencies.md) and [Windows](docs/user/windows_dependencies.md) dependency guides):
 
 ```sh
 nimble build
 ```
 
-To quickly test locally with a matchmaker and `N` game clients (e.g. `2` or `4`):
+This compiles `bin/bomberman-matchmaker` (headless server) and `bin/bomberman-game` (game client).
+
+### 3. Run Across Separate Nodes / VMs (or Locally)
+
+To run across multiple machines or VMs, start the matchmaker on a reachable host and point each game client (e.g., on 3 or more separate machines or VMs) to its IP address:
 
 ```sh
-# Linux
-./scripts/run_local_test.sh 2
+# Matchmaker host (listens on TCP + UDP port 1999 by default)
+./bin/bomberman-matchmaker --host=0.0.0.0 --port=1999
+
+# Each game node / VM
+./bin/bomberman-game --host=<matchmaker-ip> --port=1999
+```
+
+In each client window, select the target **Lobby size** (e.g., `3` or `4`) and click **Find game**. Pass `--help` to either binary to see all CLI flags (including custom P2P UDP ports).
+
+For quick single-machine development testing, helper scripts in `scripts/` launch a local matchmaker and `N` game clients with per-process logs under `logs/`:
+
+```sh
+# Linux (e.g., 3 local game clients)
+./scripts/run_local_test.sh 3
 
 # Windows (PowerShell)
-.\scripts\run_local_test.ps1 2
+.\scripts\run_local_test.ps1 3
 ```
 
-Or run the binaries manually:
+---
+
+## Automated Tests
+
+Headless automated tests live under `tests/` and cover simulation determinism under varying input orders (`t_simulation_determinism.nim`), end-to-end matchmaking + UDP hole punching (`t_matchmaking_flow.nim`), and multi-peer UDP lockstep synchronization and leader `SyncState` desync recovery (`t_lockstep_sync.nim`):
 
 ```sh
-# Terminal 1: matchmaker server (TCP + UDP probe on 0.0.0.0:1999 by default)
-./bin/matchmaker
-
-# Terminal 2+: game clients (connect to 127.0.0.1:1999 by default)
-./bin/distributed-systems --host=127.0.0.1 --port=1999
+nimble test
 ```
 
-Use `--help` on either binary to see all CLI options.
+---
 
 ## Documentation
 
-### User Documentation (`docs/user/`)
-- [Getting Started](docs/user/getting_started.md) — Building, CLI options, matchmaking UI, and controls
-- [Linux Build & Runtime Dependencies](docs/user/linux_dependencies.md) — Required Linux system packages and runtime libraries
-- [Windows Build & Runtime Dependencies](docs/user/windows_dependencies.md) — Required Windows toolchain, runtime DLLs, and GPU/firewall notes
+### User & Setup Guides (`docs/user/`)
+- [Getting Started](docs/user/getting_started.md) — Detailed setup, CLI options, matchmaking UI, and controls
+- [Linux Dependencies](docs/user/linux_dependencies.md) — Required Linux toolchain and X11/OpenGL packages
+- [Windows Dependencies](docs/user/windows_dependencies.md) — Required Windows MinGW-w64 toolchain and runtime notes
 
-### Developer & Planning Documentation (`docs/dev/`)
-- [Local Testing Scripts](docs/dev/local_testing.md) — Running local multi-client tests on Linux and Windows
-- [Prototype Code Review](docs/dev/prototype_code_review.md) — Review of the initial prototype against course requirements and defects
-- [Plan: Architecture Overview & Lockstep Migration](docs/dev/plan_architecture_and_migration.md) — Planning document covering system limitations and lockstep migration roadmap
-- API documentation can be generated into `docs/generated/` via `nimble gendocs`
+### Developer & Design Docs (`docs/dev/`)
+- [Local Testing Scripts](docs/dev/local_testing.md) — Multi-client local runner usage and log inspection
+- [Architecture & Lockstep Migration Plan](docs/dev/plan_architecture_and_migration.md) — Design notes for the lockstep P2P architecture (historical planning document)
+- [Initial Prototype Review](docs/dev/prototype_code_review.md) — Early review of the pre-lockstep prototype against course requirements (historical snapshot)

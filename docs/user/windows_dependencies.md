@@ -2,8 +2,8 @@
 
 Windows-specific system dependencies for building and running the project, excluding Nimble-installed Nim packages.
 
-- **`matchmaker.exe` (Server):** Needs only the C toolchain at build time and built-in Windows system DLLs at runtime — runs headless with no graphics or C++ dependencies.
-- **`distributed-systems.exe` (Client):** Additionally needs C++ (`imguin` / `rlImGui`) at build time and an OpenGL 3.3+ GPU driver at runtime (`naylib` / Raylib).
+- **`bomberman-matchmaker.exe` (Server):** Needs only the C toolchain at build time and built-in Windows system DLLs at runtime — runs headless with no graphics or C++ dependencies.
+- **`bomberman-game.exe` (Client):** Additionally needs C++ (`imguin` / `rlImGui`) at build time and an OpenGL 3.3+ GPU driver at runtime (`naylib` / Raylib).
 
 ---
 
@@ -37,7 +37,7 @@ Verified against the built PE import tables (`objdump -p`): **no external MinGW 
 ## 2. Graphics & Networking Runtime Requirements
 
 - **OpenGL 3.3+ GPU driver (Client only):** Stock Windows without an installed GPU driver only provides Microsoft's OpenGL 1.1 software fallback, which cannot run Raylib's OpenGL 3.3 backend. Any standard Intel, AMD, or NVIDIA driver (or GPU-accelerated VM driver) is sufficient.
-- **Windows Defender Firewall (LAN / WAN play):** The first time `matchmaker.exe` or `distributed-systems.exe` binds sockets on `0.0.0.0`, Windows Defender Firewall may prompt to allow network access. Localhost testing (`127.0.0.1`) works regardless, but LAN and WAN P2P/matchmaking require allowing inbound/outbound TCP and UDP traffic.
+- **Windows Defender Firewall (LAN / WAN play):** The first time `bomberman-matchmaker.exe` or `bomberman-game.exe` binds sockets on `0.0.0.0`, Windows Defender Firewall may prompt to allow network access. Localhost testing (`127.0.0.1`) works regardless, but LAN and WAN P2P/matchmaking require allowing inbound/outbound TCP and UDP traffic.
 - **Audio:** Raylib's `miniaudio` backend uses built-in Windows audio APIs (`WASAPI` / `DirectSound` / `WinMM`) only if audio is initialized (not currently required).
 
 ---
@@ -57,4 +57,4 @@ If you don't already have Nim (>= 2.4.0), MinGW-w64, and Git installed:
    ```powershell
    nimble build
    ```
-   Nimble will automatically fetch and compile all Nim package dependencies into `bin\matchmaker.exe` and `bin\distributed-systems.exe`.
+   Nimble will automatically fetch and compile all Nim package dependencies into `bin\bomberman-matchmaker.exe` and `bin\bomberman-game.exe`.

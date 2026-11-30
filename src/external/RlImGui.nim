@@ -1,7 +1,7 @@
 ## Thin Nim wrapper around `rlImGui` bridging `naylib` (Raylib) and `imguin` (Dear ImGui).
 ##
-## Uses the vendored `src/rlimgui/` C++ backend (`raylib-extras/rlImGui`, ZLIB license)
-## together with the Raylib and Dear ImGui include paths already registered by
+## Compiles the unmodified `src/external/rlImGui` Git submodule (`raylib-extras/rlImGui`,
+## ZLIB license) against the Raylib and Dear ImGui include paths registered by
 ## `pkg/raylib` and `pkg/imguin/cimgui`.
 
 import std/[os, strutils]
@@ -12,10 +12,18 @@ proc currentSourceDir(): string {.compileTime.} =
   result = currentSourcePath().replace("\\", "/")
   result = result[0 ..< result.rfind("/")]
 
-const rlimguiPath = joinPath(currentSourceDir(), "rlimgui").replace("\\", "/")
+const
+  rlimguiPath = joinPath(currentSourceDir(), "rlImGui").replace("\\", "/")
+  rlimguiCppPath = joinPath(rlimguiPath, "rlImGui.cpp").replace("\\", "/")
+
+when not fileExists(rlimguiCppPath):
+  {.error: "Missing `src/external/rlImGui/rlImGui.cpp`. Initialize Git submodules with: git submodule update --init --recursive".}
+
 {.passC: "-I" & rlimguiPath.}
 {.passC: "-DNO_FONT_AWESOME".}
-{.compile: joinPath(rlimguiPath, "rlImGui.cpp").replace("\\", "/").}
+# `naylib` renames `Rectangle` and `ShowCursor` in its bundled `raylib.h` to avoid Win32 API collisions.
+{.passC: "-DRectangle=rlRectangle -DShowCursor=rlShowCursor".}
+{.compile: rlimguiCppPath.}
 
 proc rlImGuiSetup*(darkTheme: bool) {.cdecl, importc: "rlImGuiSetup".}
   ## Initializes the `rlImGui` backend and Dear ImGui context on top of the active Raylib window.

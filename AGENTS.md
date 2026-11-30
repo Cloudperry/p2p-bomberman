@@ -36,3 +36,14 @@ Tests live under `tests/` and use `status-im/nim-unittest2` (`suite` / `test` /
   NAT probing and UDP hole punching into `Playing`. Update whenever
   `MatchmakerMsg`, `MatchmakerServer`, handshake readiness, or initial leader
   selection changes.
+
+## Documentation
+Keep `README.md` (and relevant guides under `docs/user/` or `docs/dev/` when CLI
+flags, setup steps, or scripts change) up to date whenever:
+- The project's architecture, network protocols, session phases, or module
+  roles/layout under `src/` change.
+- Major gameplay or distributed-systems features are added to new or existing
+  modules (e.g., core Bomberman mechanics in `GameSimulation`, dynamic leader
+  election, fault recovery, or peer rejoin in `GameNetworking`).
+- The project's overall scope or status changes (e.g., when it progresses beyond
+  an initial prototype).

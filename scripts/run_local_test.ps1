@@ -3,8 +3,8 @@
 Starts a local matchmaker server and launches N game clients connected to it.
 
 .DESCRIPTION
-Spins up bin\matchmaker.exe on 127.0.0.1 and opens N instances of
-bin\distributed-systems.exe pointed at the local matchmaker. N is not capped
+Spins up bin\bomberman-matchmaker.exe on 127.0.0.1 and opens N instances of
+bin\bomberman-game.exe pointed at the local matchmaker. N is not capped
 to an upper limit so larger player counts (e.g. 8) can be tested freely.
 Redirects each process's stdout and stderr to automatically named log files
 under logs\run_YYYYMMDD_HHMMSS\. Stops the matchmaker and any remaining client
@@ -45,8 +45,8 @@ $ErrorActionPreference = "Stop"
 
 $RootDir = Split-Path -Parent $PSScriptRoot
 $HostAddr = "127.0.0.1"
-$MatchmakerBin = Join-Path $RootDir "bin\matchmaker.exe"
-$ClientBin = Join-Path $RootDir "bin\distributed-systems.exe"
+$MatchmakerBin = Join-Path $RootDir "bin\bomberman-matchmaker.exe"
+$ClientBin = Join-Path $RootDir "bin\bomberman-game.exe"
 
 if ($Build) {
     Write-Host "[run_local_test] Building binaries via nimble build..."
@@ -78,7 +78,7 @@ function Stop-ProcessTree([System.Diagnostics.Process]$Proc) {
     # TODO: In Windows PowerShell 5.1 with `$ErrorActionPreference = "Stop"`,
     # `& taskkill ... 2>$null` can throw a terminating error if the process exits
     # between the `HasExited` check and `taskkill`, which could abort the `finally`
-    # cleanup loop before stopping `matchmaker.exe`. Temporarily lower
+    # cleanup loop before stopping `bomberman-matchmaker.exe`. Temporarily lower
     # `$ErrorActionPreference` or guard with `try { ... } catch {}`.
     if ($null -ne $Proc -and -not $Proc.HasExited) {
         & taskkill /PID $Proc.Id /T /F 2>$null | Out-Null

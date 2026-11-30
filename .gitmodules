@@ -1,3 +1,6 @@
 [submodule ".agents/skills"]
 	path = .agents/skills/planetis-m
 	url = https://github.com/planetis-m/skills
+[submodule "src/external/rlImGui"]
+	path = src/external/rlImGui
+	url = https://github.com/raylib-extras/rlImGui.git

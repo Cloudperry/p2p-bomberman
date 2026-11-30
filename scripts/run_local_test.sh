@@ -91,8 +91,8 @@ if ! [[ "$PORT" =~ ^[1-9][0-9]*$ ]] || (( PORT < 1 || PORT > 65535 )); then
   exit 1
 fi
 
-MATCHMAKER_BIN="$ROOT_DIR/bin/matchmaker"
-CLIENT_BIN="$ROOT_DIR/bin/distributed-systems"
+MATCHMAKER_BIN="$ROOT_DIR/bin/bomberman-matchmaker"
+CLIENT_BIN="$ROOT_DIR/bin/bomberman-game"
 
 if (( BUILD == 1 )); then
   echo "[run_local_test] Building binaries via nimble build..."
