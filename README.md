@@ -11,6 +11,7 @@ The system is written in Nim using raw TCP and non-blocking UDP sockets (`std/ne
 2. **Game Clients (`bomberman-game`)** — Each game client acts as a game node in the P2P mesh and progresses through four phases (`Idle` → `Searching` → `HolePunching` → `Playing`):
    - **Discovery & Lobby Pairing (`Searching`)**: Clients open a TCP control connection to the matchmaker and send UDP probe packets so the server learns both their LAN address and their public NAT-mapped address.
    - **NAT Traversal & Readiness (`HolePunching`)**: Once enough players queue for the requested lobby size, the matchmaker distributes all peers' LAN + public UDP candidate endpoints. Game nodes perform ICE-style UDP hole punching and bidirectional handshakes directly with every other peer, measure pairwise RTT, and report readiness (`PeerReady`) back to the matchmaker.
+     Clients accept the older `MatchFound` roster format that included a placeholder leader ID. If a player disconnects before the match starts, the matchmaker disbands the lobby and the remaining clients requeue.
    - **Leader Selection & Gameplay Start (`Playing`)**: Once all peers are ready, the matchmaker computes a deterministic leader preference order ranked by lowest average peer RTT (`StartGame`) and starts the match. Gameplay then runs directly peer-to-peer over a full UDP mesh (`N` game nodes each exchanging datagrams with all `N - 1` other nodes).
 
 ### Distributed Systems Properties

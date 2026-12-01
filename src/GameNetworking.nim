@@ -413,6 +413,11 @@ proc updateMatchmaking(
       info "Match found", topics = "mm", myId = net.myId, peerCount = net.peers.len
 
     of StartHolePunch:
+      if net.peers.len != net.lobbySize - 1:
+        warn "Cannot start hole punching without the full peer roster", topics = "nat",
+          peerCount = net.peers.len, lobbySize = net.lobbySize
+        net.serverConn.close()
+        return
       net.phase = HolePunching
       net.holePunchStartedAt = nowSec
       net.lastPunchSent = nowSec - HolePunchInterval

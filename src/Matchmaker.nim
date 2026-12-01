@@ -288,16 +288,22 @@ proc stepMatchmaker*(server: var MatchmakerServer, nowSec = monotonicNowSec()) =
   var i = 0
   while i < server.clients.len:
     let c = server.clients[i]
-    for msg in c.pollMsgs():
-      handleClientMsg(c, msg, server.queues, server.connToLobby, server.pendingProbes, nowSec)
+    let messages = c.pollMsgs()
     if c.closed:
       let wasQueued = server.queues.removeFromQueues(c.id) > 0
       let wasInLobby = c.id in server.connToLobby
-      server.connToLobby.del(c.id)
+      if wasInLobby:
+        let lobby = server.connToLobby[c.id]
+        for player in lobby.players:
+          server.connToLobby.del(player.conn.id)
+          # An EOF puts the remaining clients back into matchmaking.
+          player.conn.close()
       server.clients.del(i)
       info "Client disconnected", connId = c.id, remote = fmt"{c.remoteHost}:{c.remotePort}",
         wasQueued, wasInLobby
     else:
+      for msg in messages:
+        handleClientMsg(c, msg, server.queues, server.connToLobby, server.pendingProbes, nowSec)
       inc i
 
   for lobbySize, queue in server.queues.mpairs:
