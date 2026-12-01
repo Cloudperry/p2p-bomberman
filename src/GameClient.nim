@@ -2,7 +2,7 @@
 ## (`Input`), Raylib rendering (`naylib` + `vmath`), Dear ImGui matchmaking UI
 ## (`imguin` + `RlImGui`), and main loop driving `GameNetworking` and `GameSimulation`.
 
-import std/[strformat, tables]
+import std/[options, strformat, tables]
 import pkg/raylib except Vec2, Vec3, Vec4, Ivec2, Ivec3, Ivec4
 import pkg/[confutils, vmath]
 import pkg/imguin/[cimgui, simple]
@@ -18,6 +18,7 @@ const
   DefaultProbePort = 0
   DefaultP2pPort = 0
   LocalInputHistorySize = 1024 ## ~82s at 12.5 Hz, sized for future batched replay disk writes.
+  GameOverDuration = 3.0
 
   PlayerColors: array[4, ColorTuple] = [
     (66, 158, 245),
@@ -58,6 +59,8 @@ type
     net: GameNet
     selectedLobbySize: cint
     inputHistory: ReplayBuffer[LocalInputHistorySize, ActionNames]
+    winnerId: Option[int]
+    gameOverRemaining: float
 
 const
   buttonActions: InputsToActions[ActionNames, KeyboardKey] = {
@@ -69,18 +72,30 @@ const
     KeyboardKey.Left: MoveLeft,
     KeyboardKey.D: MoveRight,
     KeyboardKey.Right: MoveRight,
+    KeyboardKey.Space: DropBomb,
   }.toTable
 
 proc initGameClient(host: string, port: int, probePort: int, p2pPort: int): GameClientState =
   GameClientState(
     net: initGameNet(host, port, probePort, p2pPort),
     selectedLobbySize: MinLobbySize.cint,
+    winnerId: none(int),
   )
 
 proc deinit(client: var GameClientState) =
   client.net.close()
 
 proc update(client: var GameClientState, dt: float) =
+  if client.winnerId.isSome:
+    client.gameOverRemaining -= dt
+    if client.gameOverRemaining <= 0.0:
+      client.net.returnToIdle()
+      client.sim = GameSim()
+      client.inputHistory.clear()
+      client.winnerId = none(int)
+      client.gameOverRemaining = 0.0
+    return
+
   var frameData = FrameData()
 
   # Collect local inputs for this render frame
@@ -103,6 +118,8 @@ proc update(client: var GameClientState, dt: float) =
     of MatchStarted(playerIds):
       client.inputHistory.clear()
       client.sim.initSimulation(playerIds)
+      client.winnerId = none(int)
+      client.gameOverRemaining = 0.0
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
     of StateSynced(syncedSim):
       # Set game state to state received from leader
@@ -116,7 +133,17 @@ proc update(client: var GameClientState, dt: float) =
       client.sim.stepTick(frameData, inputsForTick)
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
 
+  if client.net.phase == Playing:
+    client.winnerId = client.sim.winnerId()
+    if client.winnerId.isSome:
+      client.gameOverRemaining = GameOverDuration
+
 proc drawPlaying(client: GameClientState, winW, winH: int) =
+  var playerAlive = false
+  for player in client.sim.players:
+    if player.id == client.net.myId:
+      playerAlive = player.isAlive
+
   let
     topBar = 56
     usableW = winW - 32
@@ -127,7 +154,9 @@ proc drawPlaying(client: GameClientState, winW, winH: int) =
     originX = (winW - boardW) div 2
     originY = topBar + (winH - topBar - boardH) div 2
 
-  let header = fmt"Player {client.net.myId} | Leader {client.net.leaderId} | Tick {client.sim.simTick} | UDP:{client.net.peerSock.boundPort} | WASD/Arrows: Move"
+  let
+    role = if playerAlive: fmt"Player {client.net.myId}" else: fmt"Spectating (P{client.net.myId} eliminated)"
+    header = fmt"{role} | Leader {client.net.leaderId} | Tick {client.sim.simTick} | UDP:{client.net.peerSock.boundPort} | WASD/Arrows: Move, Space: Bomb"
   drawText(header, 16, 16, 20, RayWhite)
 
   for y in 0 ..< GridRows:
@@ -137,12 +166,39 @@ proc drawPlaying(client: GameClientState, winW, winH: int) =
         py = originY + y * tileSize
         cellColor: ColorTuple =
           if not isWalkable(ivec2(x, y)):
-            (58, 64, 76)
+            (90, 90, 115)
           elif (x + y) mod 2 == 0:
             (38, 43, 52)
           else:
             (44, 50, 60)
       drawRectangle(px, py, tileSize - 1, tileSize - 1, cellColor)
+
+  for bomb in client.sim.bombs:
+    let
+      px = originX + bomb.gridPos.x.int * tileSize
+      py = originY + bomb.gridPos.y.int * tileSize
+      bombSize = max(8, tileSize div 2)
+    drawRectangle(
+      px + (tileSize - bombSize) div 2,
+      py + (tileSize - bombSize) div 2,
+      bombSize,
+      bombSize,
+      (255, 0, 0),
+    )
+
+  for explosion in client.sim.explosions:
+    for cell in explosion.cells:
+      let
+        px = originX + cell.x.int * tileSize
+        py = originY + cell.y.int * tileSize
+        flamePad = max(2, tileSize div 5)
+      drawRectangle(
+        px + flamePad,
+        py + flamePad,
+        tileSize - flamePad * 2 - 1,
+        tileSize - flamePad * 2 - 1,
+        (245, 128, 42),
+      )
 
   let pad = max(4, tileSize div 6)
   for p in client.sim.players:
@@ -150,10 +206,22 @@ proc drawPlaying(client: GameClientState, winW, winH: int) =
       px = originX + p.gridPos.x.int * tileSize + pad
       py = originY + p.gridPos.y.int * tileSize + pad
       sqSize = tileSize - 1 - pad * 2
-      color = PlayerColors[p.id mod PlayerColors.len]
+      color = if p.isAlive: PlayerColors[p.id mod PlayerColors.len] else: (104, 108, 116)
     drawRectangle(px, py, sqSize, sqSize, color)
-    let tag = if p.id == client.net.leaderId: fmt"P{p.id}*" else: fmt"P{p.id}"
+    let tag =
+      if not p.isAlive: fmt"P{p.id} OUT"
+      elif p.id == client.net.leaderId: fmt"P{p.id}*"
+      else: fmt"P{p.id}"
     drawText(tag, px + 4, py + 4, 16, RayWhite)
+    
+  if client.winnerId.isSome:
+    drawText(
+      fmt"Player {client.winnerId.get} wins!",
+      winW div 2 - 100,
+      winH div 2,
+      36,
+      RayWhite,
+    )
 
 proc drawMatchmakingUi(client: var GameClientState, winW, winH: int) =
   let

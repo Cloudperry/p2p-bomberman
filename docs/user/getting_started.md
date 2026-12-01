@@ -78,6 +78,8 @@ Common options (`./bin/bomberman-game --help` for the full list):
 3. Click **Find game** to enter the matchmaking queue for that lobby size.
    - While searching, you can click **Leave queue** at any time to cancel and return to **Idle**.
 4. Once enough players have queued for the same lobby size, peers automatically perform NAT hole punching and P2P handshakes, then enter gameplay.
-5. Move your player on the grid with **WASD** or the **Arrow keys**.
+5. Move your player on the grid with **WASD** or the **Arrow keys**. Press **Space** to drop a bomb.
+   - Each player can have up to two active bombs. Bombs detonate after three seconds and blast up to three tiles in each cardinal direction; arena walls stop the blast.
+   - Players caught in a blast are eliminated and remain in the match as spectators.
 
 For quick local multi-client testing on one machine, see [Local Testing Scripts](../dev/local_testing.md).
