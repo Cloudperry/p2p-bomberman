@@ -100,6 +100,16 @@ proc initSimulation*(sim: var GameSim, playerIds: openArray[int]) =
     isAlive: true,
   ))
 
+proc killPlayer(player: var Player) =
+  player.isAlive = false
+
+proc killPlayer*(sim: var GameSim, playerId: int) =
+  ## Eliminates a player by ID while keeping their state for spectating.
+  for player in sim.players.mitems:
+    if player.id == playerId:
+      player.killPlayer()
+      return
+
 func currentChecksum*(sim: GameSim): uint64 =
   ## Computes a deterministic checksum of the current simulation state.
   var h: Hash = 0
@@ -217,7 +227,7 @@ proc stepTick*(
     if player.isAlive:
       for explosion in sim.explosions:
         if player.gridPos in explosion.cells:
-          player.isAlive = false
+          player.killPlayer()
           break
 
   inc sim.simTick

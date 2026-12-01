@@ -121,6 +121,9 @@ proc update(client: var GameClientState, dt: float) =
       client.winnerId = none(int)
       client.gameOverRemaining = 0.0
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+    of PeerExpired(peerId):
+      client.sim.killPlayer(peerId)
+      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
     of StateSynced(syncedSim):
       # Set game state to state received from leader
       client.sim = syncedSim

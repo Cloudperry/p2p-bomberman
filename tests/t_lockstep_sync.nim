@@ -2,7 +2,7 @@
 ## input batching, packet-loss resend / fallback timeout, and leader `SyncState`
 ## desync recovery.
 
-import std/[os, tables]
+import std/[options, os, tables]
 import pkg/[unittest2, vmath]
 import GameNetworking, GameSimulation, Input, PeerProtocol
 
@@ -71,6 +71,9 @@ proc stepPeer(
     of MatchStarted(playerIds):
       peer.history.clear()
       peer.sim.initSimulation(playerIds)
+      peer.net.recordChecksum(peer.sim.simTick, peer.sim.currentChecksum())
+    of PeerExpired(peerId):
+      peer.sim.killPlayer(peerId)
       peer.net.recordChecksum(peer.sim.simTick, peer.sim.currentChecksum())
     of StateSynced(syncedSim):
       peer.sim = syncedSim
@@ -224,3 +227,70 @@ suite "P2P lockstep synchronization and desync recovery":
     check:
       peers[0].sim.simTick == 2
       peers[0].sim.players[0].gridPos == ivec2(3, 1)
+      peers[0].sim.players[1].isAlive
+      peers[0].sim.winnerId().isNone
+
+  test "a peer can resume during grace and forfeits once grace expires":
+    var
+      now = 40.0
+      peers = initPeerMesh(peerCount = 2, nowSec = now)
+    defer:
+      peers.closeAll()
+
+    now += 0.6
+    discard peers[0].stepPeer(0.0, now)
+    check peers[0].sim.players[1].isAlive
+
+    now += 9.8
+    discard peers[1].stepPeer(TickInterval, now, @[moveAction(MoveLeft)])
+    discard peers[0].stepPeer(TickInterval, now)
+    check:
+      peers[0].sim.players[1].isAlive
+      peers[0].sim.players[1].gridPos == ivec2(10, 9)
+
+    # The resumed traffic must reset the deadline.
+    now += 0.6
+    discard peers[0].stepPeer(0.0, now)
+    check peers[0].sim.players[1].isAlive
+
+    # Even a packet waiting in the socket can't rejoin after the new deadline.
+    now += 10.0
+    peers[1].net.peerSock.socket.sendUdpPacket(peers[1].net.peers[0].activeAddr, PeerInput(
+      senderId: 1,
+      lastTick: peers[0].sim.simTick,
+      inputs: @[moveAction(DropBomb)],
+    ))
+    discard peers[0].stepPeer(0.0, now)
+    check:
+      1 notin peers[0].net.peers
+      not peers[0].sim.players[1].isAlive
+      peers[0].sim.winnerId() == some(0)
+
+  test "leader snapshots cannot revive an expired peer":
+    var
+      now = 60.0
+      peers = initPeerMesh(peerCount = 3, nowSec = now)
+    defer:
+      peers.closeAll()
+
+    now += 10.0
+    peers[0].net.broadcastSyncState(peers[0].sim)
+    discard peers[1].stepPeer(0.0, now)
+    check peers[1].sim.players[2].isAlive
+
+    now += 0.6
+    peers[0].sim.players[0].gridPos = ivec2(2, 1)
+    peers[0].net.broadcastSyncState(peers[0].sim)
+    discard peers[1].stepPeer(0.0, now)
+    check:
+      2 notin peers[1].net.peers
+      not peers[1].sim.players[2].isAlive
+      peers[1].sim.players[0].gridPos == ivec2(2, 1)
+      peers[1].sim.winnerId().isNone
+
+    peers[0].sim.players[0].gridPos = ivec2(3, 1)
+    peers[0].net.broadcastSyncState(peers[0].sim)
+    discard peers[1].stepPeer(0.0, now + 0.1)
+    check:
+      not peers[1].sim.players[2].isAlive
+      peers[1].sim.players[0].gridPos == ivec2(3, 1)

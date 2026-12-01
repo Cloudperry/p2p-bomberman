@@ -23,6 +23,9 @@ proc stepClient(client: var TestClient, dt: float, nowSec: float) =
     of MatchStarted(playerIds):
       client.sim.initSimulation(playerIds)
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+    of PeerExpired(peerId):
+      client.sim.killPlayer(peerId)
+      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
     of StateSynced(syncedSim):
       client.sim = syncedSim
       client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())

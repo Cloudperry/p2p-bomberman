@@ -32,6 +32,8 @@ type
     case
     of MatchStarted:
       playerIds*: seq[int]
+    of PeerExpired:
+      peerId*: int
     of StateSynced:
       sim*: GameSim
     of SyncRequested:
@@ -301,16 +303,14 @@ proc updatePeerLiveness(net: var GameNet, nowSec: float) =
       status.connectionState = Disconnected
       warn "Peer disconnected; missing inputs count as empty", topics = "sync", peerId
 
-proc expireSilentPeers(net: var GameNet, nowSec: float) =
-  var expired: seq[int]
+proc expireSilentPeers(net: var GameNet, nowSec: float): seq[int] =
   for peerId, status in net.peers.pairs:
     if nowSec - status.lastHeard >= PeerDisconnectTimeout + DisconnectGracePeriod:
-      expired.add(peerId)
-  for peerId in expired:
+      result.add(peerId)
+  for peerId in result:
     net.peers.del(peerId)
     for inputsForTick in net.tickInputs.mvalues:
       inputsForTick.del(peerId)
-    # TODO: Call the simulation's player kill function for peerId once it lands on main.
     warn "Peer disconnect grace period expired; ignoring peer for the rest of the match",
       topics = "sync", peerId
 
@@ -517,10 +517,15 @@ proc handlePeerPackets(
               localChecksum = fmt"0x{localChecksum:016x}"
             syncRequested = true
 
-    of SyncState(syncSeq, syncedSim, syncLeaderTerm):
+    of SyncState(syncSeq, remoteSim, syncLeaderTerm):
       if net.phase == Playing and sid in net.peers and sid == net.leaderId and
           uint64(syncLeaderTerm) == net.leaderTerm and
           syncSeq > net.lastAppliedSyncSeq:
+        var syncedSim = remoteSim
+        # A snapshot can predate a peer's permanent removal from this match.
+        for playerId in net.leaderOrder:
+          if playerId != net.myId and playerId notin net.peers:
+            syncedSim.killPlayer(playerId)
         let syncedChecksum = syncedSim.currentChecksum()
         warn "Applying SyncState from leader", topics = "sync",
           leaderId = sid, syncSeq, localTick = activeTick, syncedTick = syncedSim.simTick,
@@ -633,9 +638,10 @@ proc updateNetwork*(
     activeChecksum = simChecksum
     syncRequested = false
   # Late packets cannot extend an already expired grace period.
-  if net.phase == Playing:
-    net.expireSilentPeers(nowSec)
+  let expiredPeers = if net.phase == Playing: net.expireSilentPeers(nowSec) else: @[]
   net.handlePeerPackets(activeTick, activeChecksum, nowSec, result, syncRequested)
+  for peerId in expiredPeers:
+    result.add NetEvent(PeerExpired(peerId: peerId))
   case net.phase
   of Idle:
     discard

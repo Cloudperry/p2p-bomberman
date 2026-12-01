@@ -14,11 +14,11 @@ func dropBombAction(): StoredAction[ActionNames] =
 suite "GameSimulation determinism":
   test "sole survivor wins and the completed simulation stays frozen":
     var sim: GameSim
-    sim.initSimulation([0, 1])
-    sim.players[0].isAlive = false
+    sim.initSimulation([4, 9])
+    sim.killPlayer(4)
     sim.players[1].gridPos = ivec2(5, 1)
     sim.bombs.add(Bomb(
-      ownerId: 1,
+      ownerId: 9,
       gridPos: ivec2(5, 1),
       detonatesAtTick: sim.simTick + 1,
     ))
@@ -26,19 +26,19 @@ suite "GameSimulation determinism":
     var frameData = FrameData()
 
     check:
-      sim.winnerId() == some(1)
+      sim.winnerId() == some(9)
       sim.players[1].isAlive
 
-    sim.stepTick(frameData, {1: @[moveAction(MoveRight)]}.toTable)
+    sim.stepTick(frameData, {9: @[moveAction(MoveRight)]}.toTable)
 
     check:
       sim.simTick == 1
-      sim.winnerId() == some(1)
+      sim.winnerId() == some(9)
       sim.players[1].gridPos == winnerPos
       sim.players[1].isAlive
       sim.bombs.len == 1
 
-    sim.players[1].isAlive = false
+    sim.killPlayer(9)
     check sim.winnerId().isNone
 
   test "initSimulation produces identical state regardless of playerIds order":
