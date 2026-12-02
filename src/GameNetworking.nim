@@ -1,5 +1,6 @@
 ## Client-side networking session for TCP matchmaking, UDP NAT probing,
-## ICE-style P2P hole punching, and lockstep tick input synchronization.
+## ICE-style P2P hole punching, Bully leader election, and lockstep tick
+## input synchronization.
 ##
 ## Emits `NetEvent`s rather than mutating `GameSim` directly so `GameClient`
 ## remains the single owner of simulation state and lifecycle.
@@ -18,8 +19,12 @@ const
   HolePunchInterval* = 0.12
   InputResendInterval* = 0.05
   TickFallbackTimeout* = 0.50
-  PeerDisconnectTimeout = 0.50
-  DisconnectGracePeriod = 10.0
+  PeerDisconnectTimeout* = 0.50
+  DisconnectGracePeriod* = 10.0
+  ElectionRetryInterval* = 0.08
+  ElectionTimeout* = 0.25
+  CoordinatorTimeout* = 0.50
+  CoordinatorResendInterval* = 0.20
 
 type
   NetPhase* = enum
@@ -27,6 +32,11 @@ type
     Searching
     HolePunching
     Playing
+
+  ElectionState* {.pure.} = enum
+    Settled
+    Electing
+    WaitingCoord
 
   NetEvent* = object ## Simulation lifecycle and lockstep events emitted by `updateNetwork`.
     case
@@ -41,10 +51,6 @@ type
     of TickReady:
       inputs*: Table[int, TickInputs[ActionNames]]
 
-  PeerConnectionState {.pure.} = enum
-    Responsive
-    Disconnected
-
   PeerStatus* = object ## Endpoint, handshake, and liveness state for a remote peer.
     candidates*: seq[EndpointAddr]
     activeAddr*: EndpointAddr
@@ -53,7 +59,7 @@ type
     ackHandshake*: bool
     pingMs*: float
     lastHeard*: float
-    connectionState: PeerConnectionState
+    isConnected*: bool
 
   GameNet* = object ## Client networking state across matchmaking, hole punching, and gameplay.
     phase*: NetPhase
@@ -74,12 +80,15 @@ type
     lastP2pKeepAlive: float
     lobbySize*: int
 
-    # P2P raw UDP (PeerProtocol)
+    # P2P raw UDP & Bully leader election (PeerProtocol)
     peerSock*: PeerSocket
     myId*: int
     leaderId*: int
     leaderOrder*: seq[int]
-    leaderTerm: uint64
+    leaderTerm*: uint64
+    electionState*: ElectionState
+    electionDeadline: float
+    lastElectionSend: float
     peers*: Table[int, PeerStatus]
     lastPunchSent: float
     holePunchStartedAt: float
@@ -111,8 +120,8 @@ proc observePeerAddress(
 ) =
   ## Records inbound traffic from `sender` and nominates it as the active endpoint for `peerId`.
   status.lastHeard = nowSec
-  if status.connectionState != Responsive:
-    status.connectionState = Responsive
+  if not status.isConnected:
+    status.isConnected = true
     info "Peer traffic resumed", topics = "sync", peerId
   if not status.heardFromPeer or status.activeAddr != sender:
     info "Nominated peer endpoint", topics = "nat", peerId, endpoint = sender
@@ -224,6 +233,10 @@ proc returnToIdle*(net: var GameNet) =
   net.myId = 0
   net.leaderId = 0
   net.leaderOrder.setLen(0)
+  net.leaderTerm = 0
+  net.electionState = Settled
+  net.electionDeadline = 0.0
+  net.lastElectionSend = 0.0
   net.peers.clear()
   net.sentLocalTick = false
   net.tickAccum = 0.0
@@ -293,14 +306,14 @@ func allInputsReadyForCurrentTick(net: GameNet, simTick: uint64): bool =
     return false
   # GameSim already leaves players with missing inputs in place.
   for peerId, status in net.peers.pairs:
-    if status.connectionState == Responsive and peerId notin inputsForTick:
+    if status.isConnected and peerId notin inputsForTick:
       return false
   result = true
 
 proc updatePeerLiveness(net: var GameNet, nowSec: float) =
   for peerId, status in net.peers.mpairs:
-    if status.connectionState == Responsive and nowSec - status.lastHeard >= PeerDisconnectTimeout:
-      status.connectionState = Disconnected
+    if status.isConnected and nowSec - status.lastHeard >= PeerDisconnectTimeout:
+      status.isConnected = false
       warn "Peer disconnected; missing inputs count as empty", topics = "sync", peerId
 
 proc expireSilentPeers(net: var GameNet, nowSec: float): seq[int] =
@@ -314,48 +327,90 @@ proc expireSilentPeers(net: var GameNet, nowSec: float): seq[int] =
     warn "Peer disconnect grace period expired; ignoring peer for the rest of the match",
       topics = "sync", peerId
 
-proc setLeader(net: var GameNet, playerId: int, term: uint64) =
-  let previousLeaderId = net.leaderId
-  net.leaderId = playerId
+func outranks(net: GameNet, a, b: int): bool =
+  let
+    ra = net.leaderOrder.find(a)
+    rb = net.leaderOrder.find(b)
+  ra >= 0 and (rb < 0 or ra < rb)
+
+proc setLeader(net: var GameNet, leaderId: int, term: uint64) =
+  net.leaderId = leaderId
   net.leaderTerm = term
+  net.electionState = Settled
   # Snapshot sequence numbers are scoped to a particular leader and term.
   net.nextSyncSeq = 0
   net.lastAppliedSyncSeq = 0
-  info "Leader changed", topics = "sync", localPlayerId = net.myId,
-    previousLeaderId, leaderId = playerId, leaderTerm = term
 
-proc updateLeader(net: var GameNet) =
-  if net.myId == net.leaderId or
-      (net.leaderId in net.peers and net.peers[net.leaderId].connectionState == Responsive):
-    return
-  # Only the first responsive player in the shared order nominates itself locally.
-  for playerId in net.leaderOrder:
-    if playerId == net.myId:
-      net.setLeader(playerId, net.leaderTerm + 1)
-      break
-    if playerId in net.peers and net.peers[playerId].connectionState == Responsive:
-      break
+proc sendCoordinator(net: GameNet, dest: EndpointAddr, activeTick: uint64) =
+  net.peerSock.socket.sendUdpPacket(
+    dest,
+    PeerMsg(Coordinator(
+      senderId: net.myId,
+      coordTerm: net.leaderTerm,
+      coordTick: activeTick,
+    )),
+  )
 
-proc handleLeaderAnnouncement(net: var GameNet, playerId: int, term: uint64) =
-  let rank = net.leaderOrder.find(playerId)
-  if rank < 0 or term < net.leaderTerm:
-    return
-  # Peers can nominate concurrently if they observe different outages.
-  if term > net.leaderTerm or rank < net.leaderOrder.find(net.leaderId):
-    net.setLeader(playerId, term)
+proc sendElectionToHigherPeers(net: var GameNet, nowSec: float) =
+  net.lastElectionSend = nowSec
+  for peerId, status in net.peers.pairs:
+    if net.outranks(peerId, net.myId):
+      net.peerSock.socket.sendUdpPacket(
+        status.activeAddr,
+        PeerMsg(Election(senderId: net.myId)),
+      )
 
-proc broadcastLocalInput(
-  net: GameNet, tick: uint64, checksum: Hash, inputs: TickInputs[ActionNames],
-) =
-  # Repeating the announcement on each input lets peers recover from UDP packet loss.
-  let announcedTerm = if net.myId == net.leaderId: net.leaderTerm else: 0'u64
-  net.broadcastToPeers(PeerInput(
+proc becomeCoordinator(net: var GameNet, activeTick: uint64, nowSec: float) =
+  net.setLeader(net.myId, net.leaderTerm + 1)
+  net.lastElectionSend = nowSec
+  net.broadcastToPeers(PeerMsg(Coordinator(
     senderId: net.myId,
-    lastTick: tick,
-    inputs: inputs,
-    stateChecksum: checksum,
-    announcedLeaderTerm: announcedTerm,
-  ))
+    coordTerm: net.leaderTerm,
+    coordTick: activeTick,
+  )))
+  info "Became leader, broadcasting COORDINATOR", topics = "elections",
+    localId = net.myId, term = net.leaderTerm
+
+proc startElection(net: var GameNet, activeTick: uint64, nowSec: float): bool =
+  var hasHigherPeer = false
+  for peerId in net.peers.keys:
+    if net.outranks(peerId, net.myId):
+      hasHigherPeer = true
+      break
+  if not hasHigherPeer:
+    net.becomeCoordinator(activeTick, nowSec)
+    return false
+  net.electionState = Electing
+  net.electionDeadline = nowSec + ElectionTimeout
+  net.sendElectionToHigherPeers(nowSec)
+  result = true
+
+proc updateElection(net: var GameNet, activeTick: uint64, nowSec: float) =
+  case net.electionState
+  of Settled:
+    if net.myId == net.leaderId:
+      if nowSec - net.lastElectionSend >= CoordinatorResendInterval:
+        net.lastElectionSend = nowSec
+        net.broadcastToPeers(PeerMsg(Coordinator(
+          senderId: net.myId,
+          coordTerm: net.leaderTerm,
+          coordTick: activeTick,
+        )))
+    elif net.leaderId notin net.peers or not net.peers[net.leaderId].isConnected:
+      let prevLeaderId = net.leaderId
+      if net.startElection(activeTick, nowSec):
+        warn "Leader disconnected, broadcasting ELECTION", topics = "elections",
+          localId = net.myId, leaderId = prevLeaderId
+  of Electing:
+    if nowSec >= net.electionDeadline:
+      net.becomeCoordinator(activeTick, nowSec)
+    elif nowSec - net.lastElectionSend >= ElectionRetryInterval:
+      net.sendElectionToHigherPeers(nowSec)
+  of WaitingCoord:
+    if nowSec >= net.electionDeadline:
+      if net.startElection(activeTick, nowSec):
+        warn "Timed out waiting for COORDINATOR, broadcasting ELECTION",
+          topics = "elections", localId = net.myId
 
 proc updateMatchmaking(
   net: var GameNet,
@@ -407,6 +462,7 @@ proc updateMatchmaking(
             candidates: cands,
             activeAddr: primary,
             lastHeard: nowSec,
+            isConnected: true,
           )
           info "Peer candidates received", topics = "nat", peerId = ep.id,
             candidates = cands.mapIt($it).join(", ")
@@ -425,11 +481,12 @@ proc updateMatchmaking(
         playerId = net.myId, localUdpPort = net.peerSock.boundPort
 
     of StartGame(startLeaderId, leaderOrder):
-      net.leaderId = startLeaderId
       net.leaderOrder = leaderOrder
-      net.leaderTerm = 0
+      net.setLeader(startLeaderId, term = 1'u64)
+      net.lastElectionSend = nowSec
       for status in net.peers.mvalues:
         status.lastHeard = nowSec
+        status.isConnected = true
       net.queuedInputs.setLen(0)
       net.tickAccum = 0.0
       net.sentLocalTick = false
@@ -482,7 +539,12 @@ proc handlePeerPackets(
   for pkt in net.peerSock.pollPeerPackets():
     let sid = pkt.msg.senderId
     if sid in net.peers:
+      let wasDisconnected = not net.peers[sid].isConnected
       net.peers[sid].observePeerAddress(sid, pkt.sender, nowSec)
+      if wasDisconnected and net.phase == Playing and
+          net.myId == net.leaderId and net.electionState == Settled:
+        net.sendCoordinator(net.peers[sid].activeAddr, activeTick)
+        syncRequested = true
 
     case pkt.msg
     of HolePunch:
@@ -504,27 +566,30 @@ proc handlePeerPackets(
           net.peers[sid].ackHandshake = true
           net.peers[sid].pingMs = max(0.0, (nowSec - timestamp) * 1000.0)
 
-    of PeerInput(lastTick, inputs, stateChecksum, announcedLeaderTerm):
+    of PeerInput(lastTick, inputs, stateChecksum):
       if sid in net.peers:
-        if net.phase == Playing and announcedLeaderTerm != 0:
-          net.handleLeaderAnnouncement(sid, announcedLeaderTerm)
         if lastTick >= activeTick:
           if lastTick notin net.tickInputs:
             net.tickInputs[lastTick] = default(Table[int, TickInputs[ActionNames]])
           net.tickInputs[lastTick][sid] = inputs
 
-        if net.myId == net.leaderId and lastTick in net.localChecksums:
-          let localChecksum = net.localChecksums[lastTick]
-          if stateChecksum != localChecksum:
-            warn "Checksum mismatch detected; broadcasting SyncState", topics = "sync",
-              peerId = sid, tick = lastTick, leaderTick = activeTick,
-              peerChecksum = "0x" & stateChecksum.toHex(),
-              localChecksum = "0x" & localChecksum.toHex()
+        if net.myId == net.leaderId and net.electionState == Settled:
+          if activeTick > 1 and lastTick < activeTick - 1:
+            warn "Peer fell behind leader; broadcasting SyncState", topics = "sync",
+              peerId = sid, peerTick = lastTick, leaderTick = activeTick
             syncRequested = true
+          elif lastTick in net.localChecksums:
+            let localChecksum = net.localChecksums[lastTick]
+            if stateChecksum != localChecksum:
+              warn "Checksum mismatch detected; broadcasting SyncState", topics = "sync",
+                peerId = sid, tick = lastTick, leaderTick = activeTick,
+                peerChecksum = "0x" & stateChecksum.toHex(),
+                localChecksum = "0x" & localChecksum.toHex()
+              syncRequested = true
 
     of SyncState(syncSeq, remoteSim, syncLeaderTerm):
       if net.phase == Playing and sid in net.peers and sid == net.leaderId and
-          syncLeaderTerm == net.leaderTerm and
+          net.electionState == Settled and syncLeaderTerm == net.leaderTerm and
           syncSeq > net.lastAppliedSyncSeq:
         var syncedSim = remoteSim
         # A snapshot can predate a peer's permanent removal from this match.
@@ -547,6 +612,52 @@ proc handlePeerPackets(
         net.tickAccum = 0.0
         net.sentLocalTick = false
         events.add NetEvent(StateSynced(sim: syncedSim))
+        if net.outranks(net.myId, sid):
+          info "Synced with lower leader, preempting", topics = "elections",
+            localId = net.myId, fromPeer = sid, term = net.leaderTerm
+          discard net.startElection(activeTick, nowSec)
+
+    of Election:
+      if net.phase == Playing and sid in net.peers and net.outranks(net.myId, sid):
+        net.peerSock.socket.sendUdpPacket(
+          net.peers[sid].activeAddr,
+          PeerMsg(ElectionOk(senderId: net.myId)),
+        )
+        info "Received ELECTION, sent OK", topics = "elections",
+          localId = net.myId, fromPeer = sid
+        if net.electionState == Settled and net.myId == net.leaderId:
+          net.sendCoordinator(net.peers[sid].activeAddr, activeTick)
+        elif net.electionState == Settled:
+          discard net.startElection(activeTick, nowSec)
+
+    of ElectionOk:
+      if net.phase == Playing and sid in net.peers and
+          net.electionState == Electing and net.outranks(sid, net.myId):
+        net.electionState = WaitingCoord
+        net.electionDeadline = nowSec + CoordinatorTimeout
+        info "Received OK from other peer, waiting for leader to send COORDINATOR",
+          topics = "elections", localId = net.myId, fromPeer = sid
+
+    of Coordinator(coordTerm, coordTick):
+      if net.phase == Playing and sid in net.peers:
+        if net.outranks(net.myId, sid):
+          if activeTick < coordTick:
+            if coordTerm > net.leaderTerm or
+                (coordTerm == net.leaderTerm and (net.leaderId != sid or net.electionState != Settled)):
+              net.setLeader(sid, coordTerm)
+              info "Accepted lower COORDINATOR to sync before preempting",
+                topics = "elections", localId = net.myId, leaderId = sid, term = coordTerm,
+                localTick = activeTick, coordTick
+          elif coordTerm >= net.leaderTerm and net.electionState != Electing:
+            net.leaderTerm = coordTerm
+            info "Preempting lower leader", topics = "elections",
+              localId = net.myId, fromPeer = sid, term = coordTerm
+            discard net.startElection(activeTick, nowSec)
+        elif coordTerm > net.leaderTerm or
+            (coordTerm == net.leaderTerm and (net.leaderId != sid or net.electionState != Settled)):
+          net.setLeader(sid, coordTerm)
+          info "Received COORDINATOR, became follower", topics = "elections",
+            localId = net.myId, leaderId = sid, term = coordTerm
 
 proc updateHolePunching(net: var GameNet, nowSec: float) =
   if nowSec - net.lastPunchSent >= HolePunchInterval:
@@ -584,7 +695,7 @@ proc updatePlaying(
   events: var seq[NetEvent],
 ) =
   net.updatePeerLiveness(nowSec)
-  net.updateLeader()
+  net.updateElection(activeTick, nowSec)
   for action in frameInputs:
     net.queuedInputs.addOrReplace(action)
 
@@ -601,7 +712,12 @@ proc updatePlaying(
     net.waitForInputsSince = nowSec
     net.lastInputResend = nowSec
 
-    net.broadcastLocalInput(activeTick, activeChecksum, localInputs)
+    net.broadcastToPeers(PeerInput(
+      senderId: net.myId,
+      lastTick: activeTick,
+      inputs: localInputs,
+      stateChecksum: activeChecksum,
+    ))
 
   if net.sentLocalTick:
     let allReady = net.allInputsReadyForCurrentTick(activeTick)
@@ -625,7 +741,12 @@ proc updatePlaying(
     elif nowSec - net.lastInputResend >= InputResendInterval:
       net.lastInputResend = nowSec
       let resendInputs = net.tickInputs.getOrDefault(activeTick).getOrDefault(net.myId)
-      net.broadcastLocalInput(activeTick, activeChecksum, resendInputs)
+      net.broadcastToPeers(PeerInput(
+        senderId: net.myId,
+        lastTick: activeTick,
+        inputs: resendInputs,
+        stateChecksum: activeChecksum,
+      ))
 
 proc updateNetwork*(
   net: var GameNet,
@@ -657,5 +778,5 @@ proc updateNetwork*(
     net.updateMatchmaking(nowSec, result)
   of Playing:
     net.updatePlaying(activeTick, activeChecksum, frameInputs, dt, nowSec, result)
-    if syncRequested and net.myId == net.leaderId:
+    if syncRequested and net.myId == net.leaderId and net.electionState == Settled:
       result.add NetEvent(SyncRequested())

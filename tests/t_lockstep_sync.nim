@@ -1,6 +1,6 @@
 ## Integration tests for multi-peer P2P UDP lockstep synchronization, sub-tick
-## input batching, packet-loss resend / fallback timeout, and leader `SyncState`
-## desync recovery.
+## input batching, packet-loss resend / fallback timeout, Bully leader election,
+## and leader `SyncState` desync recovery.
 
 import std/[hashes, options, os, tables]
 import pkg/[unittest2, vmath]
@@ -17,17 +17,23 @@ type
 func moveAction(action: ActionNames): StoredAction[ActionNames] =
   StoredAction[ActionNames](name: action, args: BoolInput(boolVal: true))
 
-proc initPeerMesh(peerCount: int, nowSec: float, leaderId = 0): seq[TestPeer] =
+proc initPeerMesh(
+  peerCount: int,
+  nowSec: float,
+  leaderOrder: seq[int] = @[],
+): seq[TestPeer] =
   ## Creates `peerCount` P2P peers bound to ephemeral localhost UDP ports in `Playing` phase.
   var playerIds: seq[int]
   for id in 0 ..< peerCount:
     playerIds.add(id)
     result.add(TestPeer(net: initGameNet("127.0.0.1", port = 0)))
 
+  let order = if leaderOrder.len > 0: leaderOrder else: playerIds
   for id in 0 ..< peerCount:
     result[id].net.myId = id
-    result[id].net.leaderId = leaderId
-    result[id].net.leaderOrder = playerIds
+    result[id].net.leaderId = order[0]
+    result[id].net.leaderOrder = order
+    result[id].net.leaderTerm = 1
     result[id].net.phase = Playing
     for otherId in 0 ..< peerCount:
       if otherId != id:
@@ -40,6 +46,7 @@ proc initPeerMesh(peerCount: int, nowSec: float, leaderId = 0): seq[TestPeer] =
           recvHandshake: true,
           ackHandshake: true,
           lastHeard: nowSec,
+          isConnected: true,
         )
     result[id].sim.initSimulation(playerIds)
     result[id].net.recordChecksum(
@@ -294,3 +301,195 @@ suite "P2P lockstep synchronization and desync recovery":
     check:
       not peers[1].sim.players[2].isAlive
       peers[1].sim.players[0].gridPos == ivec2(3, 1)
+
+  test "Bully election promotes highest surviving peer with UDP loss tolerance and preemption":
+    var
+      now = 80.0
+      peers = initPeerMesh(peerCount = 4, nowSec = now, leaderOrder = @[2, 1, 3, 0])
+    defer:
+      peers.closeAll()
+
+    # Initial leader P2 stops responding. Lowest peer P0 notices first and sends ELECTION.
+    now += PeerDisconnectTimeout + 0.01
+    discard peers[0].stepPeer(0.0, now)
+    check peers[0].net.electionState == ElectionState.Electing
+
+    # Drop P0's first ELECTION to P1 to test UDP loss recovery via retry.
+    sleep(2)
+    discard peers[1].net.peerSock.pollPeerPackets()
+    discard peers[3].stepPeer(0.0, now) # P3 receives ELECTION, replies OK and starts ELECTION
+    check peers[3].net.electionState == ElectionState.Electing
+
+    # P0 receives OK from P3 -> WaitingCoord. Retry fires and P1 receives ELECTION -> replies OK.
+    now += ElectionRetryInterval + 0.01
+    sleep(2)
+    discard peers[0].stepPeer(0.0, now)
+    discard peers[3].stepPeer(0.0, now)
+    sleep(2)
+    discard peers[1].stepPeer(0.0, now)
+    sleep(2)
+    discard peers[3].stepPeer(0.0, now)
+
+    check:
+      peers[0].net.electionState == ElectionState.WaitingCoord
+      peers[3].net.electionState == ElectionState.WaitingCoord
+      peers[1].net.electionState == ElectionState.Electing
+
+    # After ElectionTimeout, P1 wins term 2 and sends COORDINATOR; drop P0's initial copy
+    # and verify CoordinatorResendInterval heals P0.
+    now += ElectionTimeout + 0.01
+    discard peers[1].stepPeer(0.0, now)
+    sleep(2)
+    discard peers[0].net.peerSock.pollPeerPackets() # drop initial COORDINATOR to P0
+    discard peers[3].stepPeer(0.0, now)
+
+    check:
+      peers[1].net.leaderId == 1
+      peers[3].net.leaderId == 1
+      peers[1].net.leaderTerm == 2
+      peers[3].net.leaderTerm == 2
+
+    now += CoordinatorResendInterval + 0.01
+    discard peers[1].stepPeer(0.0, now)
+    sleep(2)
+    discard peers[0].stepPeer(0.0, now)
+    check:
+      peers[0].net.leaderId == 1
+      peers[0].net.leaderTerm == 2
+      peers[0].net.electionState == ElectionState.Settled
+
+    # Stale SyncState from deposed leader P2 (term 1) is ignored.
+    var bogusSim = peers[2].sim
+    bogusSim.players[1].gridPos = ivec2(9, 9)
+    peers[2].net.broadcastToPeers(SyncState(
+      senderId: 2,
+      syncSeq: 99,
+      sim: bogusSim,
+      syncLeaderTerm: 1,
+    ))
+    sleep(2)
+    discard peers[3].stepPeer(0.0, now)
+    check peers[3].sim.players[1].gridPos != ivec2(9, 9)
+
+    # P2 recovers, hears P1's periodic COORDINATOR, and bullies/preempts to term 3.
+    now += CoordinatorResendInterval + 0.01
+    discard peers[1].stepPeer(0.0, now)
+    sleep(2)
+    discard peers[2].stepPeer(0.0, now)
+    sleep(2)
+    discard peers[1].stepPeer(0.0, now)
+    discard peers[3].stepPeer(0.0, now)
+    discard peers[0].stepPeer(0.0, now)
+
+    check:
+      peers[2].net.leaderId == 2
+      peers[1].net.leaderId == 2
+      peers[3].net.leaderId == 2
+      peers[0].net.leaderId == 2
+      peers[2].net.leaderTerm == 3
+      peers[1].net.leaderTerm == 3
+      peers[3].net.leaderTerm == 3
+      peers[0].net.leaderTerm == 3
+
+  test "returning lagging leader syncs before preempting without rewinding the game":
+    var
+      now = 100.0
+      peers = initPeerMesh(peerCount = 3, nowSec = now, leaderOrder = @[0, 1, 2])
+    defer:
+      peers.closeAll()
+
+    # P0 stops responding while P1 and P2 elect P1 (term 2) and advance several ticks.
+    now += PeerDisconnectTimeout + 0.01
+    discard peers[1].stepPeer(0.0, now)
+    discard peers[2].stepPeer(0.0, now)
+    now += ElectionTimeout + 0.01
+    discard peers[1].stepPeer(0.0, now)
+    sleep(2)
+    discard peers[2].stepPeer(0.0, now)
+
+    check:
+      peers[1].net.leaderId == 1
+      peers[2].net.leaderId == 1
+      peers[1].net.leaderTerm == 2
+      peers[2].net.leaderTerm == 2
+
+    # Advance P1 and P2 by 3 ticks with player 1 moving while P0 stays frozen at tick 0.
+    for _ in 0 ..< 3:
+      now += TickInterval
+      discard peers[1].stepPeer(TickInterval, now, @[moveAction(MoveLeft)])
+      discard peers[2].stepPeer(TickInterval, now)
+      sleep(2)
+      discard peers[1].stepPeer(0.0, now)
+      discard peers[2].stepPeer(0.0, now)
+    # Drain packets that arrived on P0's socket while P0 was offline.
+    discard peers[0].net.peerSock.pollPeerPackets()
+
+    let expectedSim = peers[1].sim
+    check:
+      expectedSim.simTick == 3
+      peers[2].sim == expectedSim
+      peers[0].sim.simTick == 0
+
+    # P0 returns and hears P1's periodic COORDINATOR (coordTick = 3).
+    # P0 must accept P1 temporarily so it can sync instead of rewinding the match to tick 0.
+    now += CoordinatorResendInterval + 0.01
+    discard peers[1].stepPeer(0.0, now)
+    sleep(2)
+    discard peers[0].stepPeer(0.0, now)
+
+    check:
+      peers[0].net.leaderId == 1
+      peers[0].net.leaderTerm == 2
+      peers[0].sim.simTick == 0
+
+    # P0 sends its next PeerInput -> P1 detects P0 resumed/fell behind and sends SyncState.
+    now += TickInterval
+    discard peers[0].stepPeer(TickInterval, now)
+    sleep(2)
+    discard peers[1].stepPeer(0.0, now) # receives P0 traffic and broadcasts SyncState
+    sleep(2)
+    discard peers[0].stepPeer(0.0, now) # applies SyncState (tick 3) and preempts to term 3
+    sleep(2)
+    discard peers[1].stepPeer(0.0, now)
+    discard peers[2].stepPeer(0.0, now)
+
+    check:
+      peers[0].sim == expectedSim
+      peers[1].sim == expectedSim
+      peers[2].sim == expectedSim
+      peers[0].sim.simTick == 3
+      peers[0].net.leaderId == 0
+      peers[1].net.leaderId == 0
+      peers[2].net.leaderId == 0
+      peers[0].net.leaderTerm == 3
+      peers[1].net.leaderTerm == 3
+      peers[2].net.leaderTerm == 3
+
+  test "Bully restarts election on CoordinatorTimeout when higher candidate crashes":
+    var
+      now = 120.0
+      peers = initPeerMesh(peerCount = 3, nowSec = now, leaderOrder = @[0, 1, 2])
+    defer:
+      peers.closeAll()
+
+    now += PeerDisconnectTimeout + 0.01
+    discard peers[2].stepPeer(0.0, now)
+    sleep(2)
+    discard peers[1].stepPeer(0.0, now) # P1 replies OK and enters Electing
+    sleep(2)
+    discard peers[2].stepPeer(0.0, now) # P2 receives OK -> WaitingCoord
+    check:
+      peers[1].net.electionState == ElectionState.Electing
+      peers[2].net.electionState == ElectionState.WaitingCoord
+
+    # P1 crashes before becoming Coordinator; P2 times out and elects itself.
+    now += CoordinatorTimeout + 0.01
+    discard peers[2].stepPeer(0.0, now)
+    check peers[2].net.electionState == ElectionState.Electing
+
+    now += ElectionTimeout + 0.01
+    discard peers[2].stepPeer(0.0, now)
+    check:
+      peers[2].net.leaderId == 2
+      peers[2].net.leaderTerm == 2
+      peers[2].net.electionState == ElectionState.Settled

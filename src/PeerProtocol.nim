@@ -1,5 +1,5 @@
-## Peer-to-peer raw UDP protocol for NAT hole punching, handshakes, and
-## grid-based gameplay synchronization using Nim 2.4 sum types.
+## Peer-to-peer raw UDP protocol for NAT hole punching, handshakes, Bully
+## leader election, and grid-based gameplay synchronization using Nim 2.4 sum types.
 
 import std/[hashes, net]
 import ./[NetCommon, Input, GameSimulation]
@@ -22,11 +22,15 @@ type
       lastTick*: uint64
       inputs*: TickInputs[ActionNames]
       stateChecksum*: Hash
-      announcedLeaderTerm*: uint64 ## Zero for regular input, positive when claiming leadership.
     of SyncState:
       syncSeq*: uint64
       sim*: GameSim
       syncLeaderTerm*: uint64
+    of Election, ElectionOk:
+      discard
+    of Coordinator:
+      coordTerm*: uint64
+      coordTick*: uint64
 
   ReceivedPeerPacket* = ReceivedUdpPacket[PeerMsg]
 

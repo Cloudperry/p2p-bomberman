@@ -14,9 +14,9 @@ The system is written in Nim using raw TCP and non-blocking UDP sockets (`std/ne
    - **Leader Selection & Gameplay Start (`Playing`)**: Once all peers are ready, the matchmaker computes a deterministic leader preference order ranked by lowest average peer RTT (`StartGame`) and starts the match. Gameplay then runs directly peer-to-peer over a full UDP mesh (`N` game nodes each exchanging datagrams with all `N - 1` other nodes).
 
 ### Distributed Systems Properties
-- **Shared Replicated State**: Every game node maintains a full local copy of the deterministic arena and player state (`GameSim`) and logs key matchmaking, NAT traversal, and synchronization events.
+- **Shared Replicated State**: Every game node maintains a full local copy of the deterministic arena and player state (`GameSim`) and logs key matchmaking, NAT traversal, leader election, and synchronization events.
 - **Synchronization & Consistency**: Gameplay advances in discrete lockstep ticks. Game nodes broadcast their per-tick player actions (`PeerInput`) over UDP; once inputs for tick `T` arrive from all peers, every game node executes the exact same deterministic tick transition.
-- **Leader Succession & Desync Recovery**: If the leader stops responding, the first responsive player in the matchmaker's preference order claims leadership with an incremented `leaderTerm`. `PeerInput` carries a `GameSim` state hash (`std/hashes`) and a leader term (`0` for non-leaders). The leader compares peer hashes against its local tick history and broadcasts an authoritative `SyncState` snapshot (`syncSeq`, `GameSim`, and `leaderTerm`) if divergence is detected.
+- **Bully Leader Election & Desync Recovery**: Peers elect and maintain a leader using the Bully algorithm ranked by the matchmaker's RTT priority order (`Election`, `ElectionOk`, and `Coordinator` UDP messages with retries/periodic re-announcements for packet-loss tolerance). When the leader stops responding, peers send `Election` to higher-priority peers; higher-priority peers reply `ElectionOk` and take over the election, and the highest-priority responsive peer broadcasts `Coordinator` with an incremented `leaderTerm` and current tick. Returning higher-priority peers sync with a newer lower-priority coordinator via `SyncState` before preempting it so the match does not rewind. `PeerInput` carries a `GameSim` state hash (`std/hashes`); the leader compares peer hashes and ticks against its local state and broadcasts a term-fenced `SyncState` snapshot (`syncSeq`, `GameSim`, and `syncLeaderTerm`) if divergence or lag is detected.
 - **Packet Loss & Disconnects**: Clients retransmit inputs while waiting on a tick and advance after a bounded timeout. After 0.5 seconds of silence, a client treats missing inputs from that peer as empty. The peer can resume sending inputs during the next 10 seconds. When the grace period expires, the client eliminates the peer's player, discards their buffered inputs, and ignores their packets for the rest of the match. If only one player is alive, that player wins.
 
 ---
@@ -30,11 +30,11 @@ If you are new to the repository or reviewing the implementation, start from the
 - **[`src/Matchmaker.nim`](src/Matchmaker.nim)** (`bomberman-matchmaker`) — Headless matchmaker executable: non-blocking TCP server and UDP NAT-probe listener that groups queued players by lobby size, initiates UDP hole punching, and computes the RTT-ranked initial leader order.
 
 ### Core Distributed & Gameplay Logic
-- **[`src/GameNetworking.nim`](src/GameNetworking.nim)** — Client-side distributed state machine (`Searching` → `HolePunching` → `Playing`): NAT probe registration, ICE-style UDP candidate probing and RTT handshakes, lockstep per-tick input buffering and retransmission, disconnect/grace-period handling, leader succession, and state hash verification / `SyncState` recovery.
+- **[`src/GameNetworking.nim`](src/GameNetworking.nim)** — Client-side distributed state machine (`Searching` → `HolePunching` → `Playing`): NAT probe registration, ICE-style UDP candidate probing and RTT handshakes, lockstep per-tick input buffering and retransmission, disconnect/grace-period handling, Bully leader election, and state hash verification / `SyncState` recovery.
 - **[`src/GameSimulation.nim`](src/GameSimulation.nim)** — Headless deterministic grid simulation (`GameSim`): player movement, bomb placement and detonation, player elimination, win detection, arena walkability rules, and `stepTick`.
 
 ### Wire Protocols & Socket Transport
-- **[`src/PeerProtocol.nim`](src/PeerProtocol.nim)** — Peer-to-peer UDP datagram messages (`HolePunch`, `Handshake`, `PeerInput`, `SyncState`) and non-blocking P2P socket polling.
+- **[`src/PeerProtocol.nim`](src/PeerProtocol.nim)** — Peer-to-peer UDP datagram messages (`HolePunch`, `Handshake`, `PeerInput`, `SyncState`, `Election`, `ElectionOk`, `Coordinator`) and non-blocking P2P socket polling.
 - **[`src/MatchmakerProtocol.nim`](src/MatchmakerProtocol.nim)** — Client–matchmaker length-prefixed TCP messages (`FindGame`, `MatchFound`, `StartHolePunch`, `PeerReady`, `StartGame`, …) and UDP NAT-probe packets (`ProbeRegister`, `ProbeKeepAlive`).
 - **[`src/NetCommon.nim`](src/NetCommon.nim)** — Shared IPv4/IPv6 endpoint types, ICE candidate deduplication, monotonic clock helpers, and non-blocking UDP send/receive primitives.
 
@@ -96,7 +96,7 @@ For quick single-machine development testing, helper scripts in `scripts/` launc
 
 ## Automated Tests
 
-Headless automated tests live under `tests/` and cover simulation determinism under varying input orders (`t_simulation_determinism.nim`), end-to-end matchmaking + UDP hole punching (`t_matchmaking_flow.nim`), and multi-peer UDP lockstep synchronization and leader `SyncState` desync recovery (`t_lockstep_sync.nim`):
+Headless automated tests live under `tests/` and cover simulation determinism under varying input orders (`t_simulation_determinism.nim`), end-to-end matchmaking + UDP hole punching (`t_matchmaking_flow.nim`), and multi-peer UDP lockstep synchronization, Bully leader election, and leader `SyncState` desync recovery (`t_lockstep_sync.nim`):
 
 ```sh
 nimble test
