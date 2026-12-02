@@ -46,7 +46,7 @@ Lookup order:
 
 ## Running the Matchmaker Server
 
-Start the matchmaker on a host reachable by all players (defaults to TCP `0.0.0.0:1999` and UDP NAT-probe port `1999`):
+Start the matchmaker on a host reachable by all players (listens on both TCP and UDP port `1999` on `0.0.0.0` by default):
 
 ```sh
 ./bin/bomberman-matchmaker
@@ -56,29 +56,35 @@ Common options (`./bin/bomberman-matchmaker --help` for the full list):
 
 - `--configFile=<path>` (`-c`) — Explicit path to a TOML configuration file (default lookup: `matchmaker.toml`).
 - `--host=0.0.0.0` (`-H`) — Bind interface address.
-- `--port=1999` (`-p`) — TCP port for matchmaking control messages.
-- `--probePort=0` (`-u`) — UDP port for NAT endpoint discovery (`0` reuses `--port`).
+- `--port=1999` (`-p`) — TCP and UDP port for matchmaking control messages and NAT endpoint discovery.
 
 ## Running the Game Client
 
-Start the client (connects to `127.0.0.1:1999` by default):
+Start the client (uses `servers = ["127.0.0.1:1999"]` from `config/game.toml` by default):
 
 ```sh
 ./bin/bomberman-game
 ```
 
-To connect to a remote matchmaker:
+To connect to one or more remote matchmakers in failover priority order:
 
 ```sh
-./bin/bomberman-game --host=192.168.1.10 --port=1999
+./bin/bomberman-game --servers=192.168.1.10:1999
+./bin/bomberman-game --servers=192.168.1.10:1999 --servers=192.168.1.11:1999
 ```
+
+You can also list multiple servers in `game.toml` (each entry accepts `"host"` or `"host:port"`, defaulting to port `1999`):
+
+```toml
+servers = ["192.168.1.10:1999", "192.168.1.11:1999"]
+```
+
+Clients try servers in order from first to last and switch immediately to the next server on connect timeout or disconnect (wrapping from the last server back to the first).
 
 Common options (`./bin/bomberman-game --help` for the full list):
 
 - `--configFile=<path>` (`-c`) — Explicit path to a TOML configuration file (default lookup: `game.toml`).
-- `--host=127.0.0.1` (`-H`) — Matchmaker IP address or hostname.
-- `--port=1999` (`-p`) — Matchmaker TCP port.
-- `--probePort=0` (`-u`) — Matchmaker UDP NAT-probe port (`0` reuses `--port`).
+- `--servers=<host[:port]>` (`-s`) — Matchmaker server in priority order (repeatable).
 - `--p2pPort=0` (`-P`) — Local UDP port for P2P gameplay (`0` lets the OS pick an ephemeral port).
 
 ## Playing

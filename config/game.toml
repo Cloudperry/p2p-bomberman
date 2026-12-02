@@ -5,7 +5,6 @@
 #   1. $XDG_CONFIG_HOME/p2p-bomberman/game.toml (default: ~/.config/p2p-bomberman/game.toml)
 #   2. <binary-dir>/../config/game.toml
 
-host = "127.0.0.1"
-port = 1999
-probePort = 0
+# Matchmaker servers to try in priority order ("host" or "host:port").
+servers = ["127.0.0.1:1999"]
 p2pPort = 0

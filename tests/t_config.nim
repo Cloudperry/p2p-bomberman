@@ -7,9 +7,7 @@ import AppConfig
 
 type
   SampleConfig = object
-    host* {.name: "host", defaultValue: "0.0.0.0".}: string
-    port* {.name: "port", defaultValue: 1.}: int
-    probePort* {.name: "probePort", defaultValue: 1.}: int
+    servers* {.name: "servers".}: seq[string]
     p2pPort* {.name: "p2pPort", defaultValue: 1.}: int
 
 suite "TOML config loading":
@@ -34,7 +32,5 @@ suite "TOML config loading":
         sources.loadTomlConfigSource("game.toml", none(InputFile), missingUserDir, appBinDir),
     )
     check:
-      cfg.host == "127.0.0.1"
-      cfg.port == 1999
-      cfg.probePort == 0
+      cfg.servers == @["127.0.0.1:1999"]
       cfg.p2pPort == 0

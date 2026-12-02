@@ -66,7 +66,7 @@ if (-not (Test-Path $MatchmakerBin) -or -not (Test-Path $ClientBin)) {
     exit 1
 }
 
-$RunStamp = Get-Date -Format "yyyyMMdd_HHmmss"
+$RunStamp = Get-Date -Format "yyyyMMdd_HHMMSS"
 $LogDir = Join-Path $RootDir "logs\run_$RunStamp"
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 $MatchmakerLog = Join-Path $LogDir "matchmaker.log"
@@ -103,7 +103,7 @@ try {
     Write-Host "[run_local_test] Launching $Clients client(s) connecting to ${HostAddr}:${Port}..."
     for ($i = 1; $i -le $Clients; $i++) {
         $clientLog = Join-Path $LogDir "client_$i.log"
-        $clientCmd = "/c `"`"$ClientBin`" --host=$HostAddr --port=$Port > `"$clientLog`" 2>&1`""
+        $clientCmd = "/c `"`"$ClientBin`" --servers=${HostAddr}:${Port} > `"$clientLog`" 2>&1`""
         $proc = Start-Process -FilePath "cmd.exe" `
             -ArgumentList $clientCmd `
             -WorkingDirectory $RootDir `

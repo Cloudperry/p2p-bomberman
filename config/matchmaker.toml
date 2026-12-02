@@ -7,4 +7,3 @@
 
 host = "0.0.0.0"
 port = 1999
-probePort = 0

@@ -16,7 +16,6 @@ const
   ClientConfigFile = "game.toml"
   DefaultServerHost = "127.0.0.1"
   DefaultServerPort = 1999
-  DefaultProbePort = 0
   DefaultP2pPort = 0
   LocalInputHistorySize = 1024 ## ~82s at 12.5 Hz, sized for future batched replay disk writes.
   GameOverDuration = 3.0
@@ -35,24 +34,11 @@ type
       name: "configFile",
       desc: "Path to TOML configuration file"
     .}: Option[InputFile]
-    host* {.
-      abbr: "H",
-      name: "host",
-      defaultValue: DefaultServerHost,
-      desc: "Matchmaker server IP or hostname to connect to"
-    .}: string
-    port* {.
-      abbr: "p",
-      name: "port",
-      defaultValue: DefaultServerPort,
-      desc: "Matchmaker server TCP port"
-    .}: int
-    probePort* {.
-      abbr: "u",
-      name: "probePort",
-      defaultValue: DefaultProbePort,
-      desc: "Matchmaker server UDP NAT-probe port (0 = same as --port)"
-    .}: int
+    servers* {.
+      abbr: "s",
+      name: "servers",
+      desc: "Matchmaker server in priority order (host[:port], repeatable)"
+    .}: seq[string]
     p2pPort* {.
       abbr: "P",
       name: "p2pPort",
@@ -81,9 +67,19 @@ const
     KeyboardKey.Space: DropBomb,
   }.toTable
 
-proc initGameClient(host: string, port: int, probePort: int, p2pPort: int): GameClientState =
+proc resolveMatchmakerTargets(cfg: GameConfig): seq[MatchmakerTarget] =
+  if cfg.servers.len > 0:
+    for entry in cfg.servers:
+      result.add(parseMatchmakerTarget(entry, DefaultServerPort))
+  else:
+    result.add(initMatchmakerTarget(DefaultServerHost, DefaultServerPort))
+
+proc initGameClient(
+  servers: openArray[MatchmakerTarget],
+  p2pPort: int,
+): GameClientState =
   GameClientState(
-    net: initGameNet(host, port, probePort, p2pPort),
+    net: initGameNet(servers, p2pPort),
     selectedLobbySize: MinLobbySize.cint,
     winnerId: none(int),
   )
@@ -241,7 +237,12 @@ proc drawMatchmakingUi(client: var GameClientState, winW, winH: int) =
 
   if igBegin("Matchmaking", nil, winFlags):
     let
-      serverInfo = fmt"Server: {client.net.serverHost}:{client.net.serverAddr.port}"
+      target = client.net.servers[client.net.serverIdx]
+      serverInfo =
+        if client.net.servers.len > 1:
+          fmt"Server ({client.net.serverIdx + 1}/{client.net.servers.len}): {target.host}:{target.endpoint.port}"
+        else:
+          fmt"Server: {target.host}:{target.endpoint.port}"
       udpInfo = fmt"Local UDP port: {client.net.peerSock.boundPort}"
     igText("%s", serverInfo.cstring)
     igText("%s", udpInfo.cstring)
@@ -312,14 +313,17 @@ proc draw(client: var GameClientState) =
   rlImGuiEnd()
 
 proc main() =
-  let cfg = GameConfig.load(
-    copyrightBanner = WindowTitle,
-    secondarySources = proc(
-      conf: GameConfig,
-      sources: auto,
-    ) {.gcsafe, raises: [ConfigurationError].} =
-      sources.loadTomlConfigSource(ClientConfigFile, conf.configFile),
-  )
+  let
+    cfg = GameConfig.load(
+      copyrightBanner = WindowTitle,
+      secondarySources = proc(
+        conf: GameConfig,
+        sources: auto,
+      ) {.gcsafe, raises: [ConfigurationError].} =
+        sources.loadTomlConfigSource(ClientConfigFile, conf.configFile),
+    )
+    targets = resolveMatchmakerTargets(cfg)
+
   setConfigFlags(flags(Msaa4xHint, WindowResizable))
   initWindow(WindowWidth, WindowHeight, WindowTitle)
   defer:
@@ -331,7 +335,7 @@ proc main() =
     rlImGuiShutdown()
   igGetIO().IniFilename = nil
 
-  var client = initGameClient(cfg.host, cfg.port, cfg.probePort, cfg.p2pPort)
+  var client = initGameClient(targets, cfg.p2pPort)
   defer:
     client.deinit()
 

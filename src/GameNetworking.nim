@@ -6,7 +6,7 @@
 ## remains the single owner of simulation state and lifecycle.
 
 import std/[hashes, monotimes, random, sequtils, strformat, strutils, tables]
-import pkg/chronicles
+import pkg/[chronicles, regex]
 import ./[NetCommon, MatchmakerProtocol, PeerProtocol, GameSimulation, Input]
 
 export monotonicNowSec, MinLobbySize, MaxLobbySize
@@ -26,6 +26,15 @@ const
   CoordinatorTimeout* = 0.50
   CoordinatorResendInterval* = 0.20
 
+  MatchmakerServerPattern = re2"""(?x)
+    \A
+    \s*
+    (?P<host>[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)
+    (?::(?P<port>[0-9]{1,5}))?
+    \s*
+    \z
+  """
+
 type
   NetPhase* = enum
     Idle
@@ -37,6 +46,10 @@ type
     Settled
     ElectionActive
     WaitingForLeader
+
+  MatchmakerTarget* = object ## Configured matchmaker endpoint (shared TCP control + UDP NAT probe).
+    host*: string
+    endpoint*: EndpointAddr
 
   NetEvent* = object ## Simulation lifecycle and lockstep events emitted by `updateNetwork`.
     case
@@ -66,9 +79,8 @@ type
     rng: Rand
 
     # Matchmaking (TCP + UDP NAT probe)
-    serverHost*: string
-    serverAddr*: EndpointAddr
-    probeAddr*: EndpointAddr
+    servers*: seq[MatchmakerTarget]
+    serverIdx*: int
     serverConn*: TcpMatchConn
     readySent: bool
     searchingSince*: float
@@ -104,6 +116,33 @@ type
     tickInputs: Table[uint64, Table[int, TickInputs[ActionNames]]]
     localChecksums: Table[uint64, Hash]
 
+proc initMatchmakerTarget*(host: string, port: int): MatchmakerTarget =
+  ## Resolves `host` and builds a `MatchmakerTarget`.
+  MatchmakerTarget(
+    host: host,
+    endpoint: EndpointAddr(host: resolveIpv4(host), port: port),
+  )
+
+proc parseMatchmakerTarget*(
+  spec: string,
+  defaultPort = 1999,
+): MatchmakerTarget =
+  ## Parses `"host"` or `"host:port"` into a `MatchmakerTarget`.
+  var m: RegexMatch2
+  if not spec.match(MatchmakerServerPattern, m):
+    raise newException(ValueError, "Invalid matchmaker server entry: " & spec)
+  let
+    host = spec[m.group("host")]
+    portSlice = m.group("port")
+    port =
+      if portSlice != reNonCapture:
+        parseInt(spec[portSlice])
+      else:
+        defaultPort
+  if port notin 1 .. 65535:
+    raise newException(ValueError, "Invalid matchmaker port in server entry: " & spec)
+  initMatchmakerTarget(host, port)
+
 proc sendToPeerCandidates(ps: PeerSocket, status: PeerStatus, msg: PeerMsg) =
   ## Sends `msg` to the nominated active endpoint if known, or to all ICE candidates.
   if status.heardFromPeer and status.activeAddr.isValid():
@@ -133,12 +172,13 @@ proc observePeerAddress(
 proc sendP2pProbe(net: var GameNet, nowSec: float) =
   net.lastProbeSent = nowSec
   net.peerSock.socket.sendUdpPacket(
-    net.probeAddr,
+    net.servers[net.serverIdx].endpoint,
     NatProbeMsg(ProbeRegister(token: net.probeToken)),
   )
 
 proc connectAndQueue*(net: var GameNet, nowSec: float) =
-  ## Connects (or reconnects) the TCP control channel to the matchmaker and registers a UDP probe.
+  ## Connects (or reconnects) the TCP control channel to the next reachable
+  ## matchmaker in `net.servers` and registers a UDP probe.
   net.lastConnectAttempt = nowSec
   net.lastKeepAliveSent = nowSec
   net.lastP2pKeepAlive = nowSec
@@ -147,44 +187,57 @@ proc connectAndQueue*(net: var GameNet, nowSec: float) =
   if net.serverConn != nil:
     net.serverConn.close()
     net.serverConn = nil
-  try:
-    net.serverConn = connectTcpMatchmaker(net.serverAddr.host, net.serverAddr.port)
-    let localHost = net.serverConn.localHostIp()
-    net.serverConn.sendMsg(FindGame(
-      lobbySize: net.lobbySize.uint8,
-      localHost: localHost,
-      localPort: net.peerSock.boundPort,
-      probeToken: net.probeToken,
-    ))
-    net.sendP2pProbe(nowSec)
-  except CatchableError as e:
-    warn "TCP connect to matchmaker failed", topics = "mm",
-      server = net.serverAddr, err = e.msg
-    net.serverConn = nil
+
+  for _ in 0 ..< net.servers.len:
+    let target = net.servers[net.serverIdx]
+    try:
+      net.serverConn = connectTcpMatchmaker(target.endpoint.host, target.endpoint.port)
+      let localHost = net.serverConn.localHostIp()
+      net.serverConn.sendMsg(FindGame(
+        lobbySize: net.lobbySize.uint8,
+        localHost: localHost,
+        localPort: net.peerSock.boundPort,
+        probeToken: net.probeToken,
+      ))
+      net.sendP2pProbe(nowSec)
+      info "Queued at matchmaker", topics = "mm", serverIdx = net.serverIdx,
+        host = target.host, endpoint = target.endpoint,
+        localUdpPort = net.peerSock.boundPort, lobbySize = net.lobbySize
+      return
+    except CatchableError as e:
+      warn "TCP connect to matchmaker failed", topics = "mm", serverIdx = net.serverIdx,
+        server = target.endpoint, err = e.msg
+      net.serverConn = nil
+      net.serverIdx = (net.serverIdx + 1) mod net.servers.len
 
 proc initGameNet*(
-  host: string,
-  port: int,
-  probePort = 0,
+  servers: openArray[MatchmakerTarget],
   p2pPort = 0,
 ): GameNet =
-  ## Initializes the P2P UDP socket and matchmaker target in the `Idle` phase.
+  ## Initializes the P2P UDP socket and matchmaker server list in the `Idle` phase.
+  doAssert servers.len > 0, "At least one matchmaker server is required"
   let
     peerSock = initPeerSocket(port = p2pPort)
-    resolvedIp = resolveIpv4(host)
-    actualProbePort = if probePort > 0: probePort else: port
     seed = getMonoTime().ticks xor int64(peerSock.boundPort)
   result = GameNet(
     phase: Idle,
     rng: initRand(seed),
-    serverHost: host,
-    serverAddr: EndpointAddr(host: resolvedIp, port: port),
-    probeAddr: EndpointAddr(host: resolvedIp, port: actualProbePort),
+    servers: @servers,
+    serverIdx: 0,
     lobbySize: MinLobbySize,
     peerSock: peerSock,
   )
-  info "Network initialized", topics = "mm", host, tcp = result.serverAddr,
-    udpProbe = result.probeAddr, localUdpPort = result.peerSock.boundPort
+  info "Network initialized", topics = "mm",
+    servers = result.servers.mapIt(fmt"{it.host}:{it.endpoint.port}").join(", "),
+    localUdpPort = result.peerSock.boundPort
+
+proc initGameNet*(
+  host: string,
+  port: int,
+  p2pPort = 0,
+): GameNet =
+  ## Convenience overload initializing `GameNet` with a single matchmaker server.
+  initGameNet([initMatchmakerTarget(host, port)], p2pPort)
 
 proc startMatchmaking*(
   net: var GameNet,
@@ -198,11 +251,9 @@ proc startMatchmaking*(
   net.phase = Searching
   net.searchingSince = nowSec
   net.readySent = false
+  net.serverIdx = 0
   net.peers.clear()
   net.connectAndQueue(nowSec)
-  info "Queued at matchmaker", topics = "mm", host = net.serverHost,
-    tcp = net.serverAddr, udpProbe = net.probeAddr,
-    localUdpPort = net.peerSock.boundPort, lobbySize = net.lobbySize
 
 proc leaveQueue*(net: var GameNet) =
   ## Leaves the matchmaking queue while `Searching`, closes the matchmaker TCP connection,
@@ -218,8 +269,9 @@ proc leaveQueue*(net: var GameNet) =
   net.probeToken = 0
   net.readySent = false
   net.phase = Idle
-  info "Left matchmaking queue", topics = "mm", host = net.serverHost,
-    tcp = net.serverAddr
+  let target = net.servers[net.serverIdx]
+  info "Left matchmaking queue", topics = "mm", serverIdx = net.serverIdx,
+    host = target.host, endpoint = target.endpoint
 
 proc returnToIdle*(net: var GameNet) =
   ## Ends the current match and clears its state while keeping the UDP socket reusable.
@@ -419,16 +471,23 @@ proc updateMatchmaking(
 ) =
   if net.serverConn == nil or net.serverConn.closed:
     if net.serverConn != nil and net.serverConn.closed:
-      warn "Lost TCP connection to matchmaker; retrying", topics = "mm", phase = net.phase
+      warn "Lost TCP connection to matchmaker; retrying", topics = "mm",
+        phase = net.phase, serverIdx = net.serverIdx
       net.serverConn = nil
       net.probeConfirmed = false
       if net.phase == HolePunching:
         net.phase = Searching
         net.readySent = false
         net.peers.clear()
+      if net.servers.len > 1:
+        net.serverIdx = (net.serverIdx + 1) mod net.servers.len
+        if net.phase == Searching:
+          net.connectAndQueue(nowSec)
+        return
     if net.phase == Searching and nowSec - net.lastConnectAttempt >= ReconnectInterval:
+      let target = net.servers[net.serverIdx]
       info "Reconnecting to matchmaker", topics = "mm",
-        server = fmt"{net.serverHost}:{net.serverAddr.port}"
+        serverIdx = net.serverIdx, server = fmt"{target.host}:{target.endpoint.port}"
       net.connectAndQueue(nowSec)
     return
 
@@ -512,7 +571,7 @@ proc updateMatchmaking(
       elif net.probeConfirmed and nowSec - net.lastP2pKeepAlive >= P2pKeepAliveInterval:
         net.lastP2pKeepAlive = nowSec
         net.peerSock.socket.sendUdpPacket(
-          net.probeAddr,
+          net.servers[net.serverIdx].endpoint,
           NatProbeMsg(ProbeKeepAlive()),
         )
 

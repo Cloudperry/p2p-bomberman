@@ -7,9 +7,9 @@ A multiplayer grid-based Bomberman prototype built for the Distributed Systems c
 The system is written in Nim using raw TCP and non-blocking UDP sockets (`std/net`), with Raylib (and a Dear ImGui overlay) providing a minimal 2D graphical interface for the game client.
 
 ### Node Roles & Session Lifecycle
-1. **Matchmaker & NAT-Probe Server (`bomberman-matchmaker`)** — Listens on TCP for lobby queueing and session coordination, and on UDP for public NAT endpoint discovery. It only participates during lobby setup and disconnects from the critical path once gameplay begins.
+1. **Matchmaker & NAT-Probe Server (`bomberman-matchmaker`)** — Listens on TCP for lobby queueing and session coordination, and on UDP (same port) for public NAT endpoint discovery. It only participates during lobby setup and disconnects from the critical path once gameplay begins. Multiple independent matchmaker instances can be configured in client priority order for failover.
 2. **Game Clients (`bomberman-game`)** — Each game client acts as a game node in the P2P mesh and progresses through four phases (`Idle` → `Searching` → `HolePunching` → `Playing`):
-   - **Discovery & Lobby Pairing (`Searching`)**: Clients open a TCP control connection to the matchmaker and send UDP probe packets so the server learns both their LAN address and their public NAT-mapped address.
+   - **Discovery & Lobby Pairing (`Searching`)**: Clients open a TCP control connection to the first reachable matchmaker from their configured server list (failing over immediately to the next server on timeout or disconnect) and send UDP probe packets so the server learns both their LAN address and their public NAT-mapped address.
    - **NAT Traversal & Readiness (`HolePunching`)**: Once enough players queue for the requested lobby size, the matchmaker distributes all peers' LAN + public UDP candidate endpoints. Game nodes perform ICE-style UDP hole punching and bidirectional handshakes directly with every other peer, measure pairwise RTT, and report readiness (`PeerReady`) back to the matchmaker. If a player disconnects before the match starts, the matchmaker disbands the lobby and the remaining clients requeue.
    - **Leader Selection & Gameplay Start (`Playing`)**: Once all peers are ready, the matchmaker computes a deterministic leader preference order ranked by lowest average peer RTT (`StartGame`) and starts the match. Gameplay then runs directly peer-to-peer over a full UDP mesh (`N` game nodes each exchanging datagrams with all `N - 1` other nodes).
 
@@ -30,7 +30,7 @@ If you are new to the repository or reviewing the implementation, start from the
 - **[`src/Matchmaker.nim`](src/Matchmaker.nim)** (`bomberman-matchmaker`) — Headless matchmaker executable: non-blocking TCP server and UDP NAT-probe listener that groups queued players by lobby size, initiates UDP hole punching, and computes the RTT-ranked initial leader order.
 
 ### Core Distributed & Gameplay Logic
-- **[`src/GameNetworking.nim`](src/GameNetworking.nim)** — Client-side distributed state machine (`Searching` → `HolePunching` → `Playing`): NAT probe registration, ICE-style UDP candidate probing and RTT handshakes, lockstep per-tick input buffering and retransmission, disconnect/grace-period handling, Bully leader election, and state hash verification / `SyncState` recovery.
+- **[`src/GameNetworking.nim`](src/GameNetworking.nim)** — Client-side distributed state machine (`Searching` → `HolePunching` → `Playing`): priority-ordered matchmaker failover, NAT probe registration, ICE-style UDP candidate probing and RTT handshakes, lockstep per-tick input buffering and retransmission, disconnect/grace-period handling, Bully leader election, and state hash verification / `SyncState` recovery.
 - **[`src/GameSimulation.nim`](src/GameSimulation.nim)** — Headless deterministic grid simulation (`GameSim`): player movement, bomb placement and detonation, player elimination, win detection, arena walkability rules, and `stepTick`.
 
 ### Wire Protocols & Socket Transport
@@ -70,17 +70,17 @@ This compiles `bin/bomberman-matchmaker` (headless server) and `bin/bomberman-ga
 
 ### 3. Run Across Separate Nodes / VMs (or Locally)
 
-To run across multiple machines or VMs, start the matchmaker on a reachable host and point each game client (e.g., on 3 or more separate machines or VMs) to its IP address:
+To run across multiple machines or VMs, start one or more matchmaker instances on reachable hosts and point each game client (e.g., on 3 or more separate machines or VMs) to their addresses:
 
 ```sh
 # Matchmaker host (listens on TCP + UDP port 1999 by default)
 ./bin/bomberman-matchmaker --host=0.0.0.0 --port=1999
 
-# Each game node / VM
-./bin/bomberman-game --host=<matchmaker-ip> --port=1999
+# Each game node / VM (repeat --servers in priority order for failover)
+./bin/bomberman-game --servers=<primary-ip>:1999 --servers=<backup-ip>:1999
 ```
 
-Both binaries also load TOML configuration files automatically (`$XDG_CONFIG_HOME/p2p-bomberman/<name>.toml` first, falling back to `../config/<name>.toml` relative to the executable, or `--configFile=<path>`). In each client window, select the target **Lobby size** (e.g., `3` or `4`) and click **Find game**. Pass `--help` to either binary to see all CLI flags (including custom P2P UDP ports).
+Both binaries also load TOML configuration files automatically (`$XDG_CONFIG_HOME/p2p-bomberman/<name>.toml` first, falling back to `../config/<name>.toml` relative to the executable, or `--configFile=<path>`). In `game.toml`, configure `servers = ["<primary>:1999", "<backup>:1999"]` for automatic failover. In each client window, select the target **Lobby size** (e.g., `3` or `4`) and click **Find game**. Pass `--help` to either binary to see all CLI flags (including custom P2P UDP ports).
 
 For quick single-machine development testing, helper scripts in `scripts/` launch a local matchmaker and `N` game clients with per-process logs under `logs/`:
 
@@ -96,7 +96,7 @@ For quick single-machine development testing, helper scripts in `scripts/` launc
 
 ## Automated Tests
 
-Headless automated tests live under `tests/` and cover TOML config loading (`t_config.nim`), simulation determinism under varying input orders (`t_simulation_determinism.nim`), end-to-end matchmaking + UDP hole punching (`t_matchmaking_flow.nim`), and multi-peer UDP lockstep synchronization, Bully leader election, and leader `SyncState` desync recovery (`t_lockstep_sync.nim`):
+Headless automated tests live under `tests/` and cover TOML config loading (`t_config.nim`), simulation determinism under varying input orders (`t_simulation_determinism.nim`), end-to-end matchmaking, matchmaker failover, and UDP hole punching (`t_matchmaking_flow.nim`), and multi-peer UDP lockstep synchronization, Bully leader election, and leader `SyncState` desync recovery (`t_lockstep_sync.nim`):
 
 ```sh
 nimble test

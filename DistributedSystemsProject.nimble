@@ -21,6 +21,7 @@ requires "https://github.com/status-im/nim-confutils"
 requires "https://github.com/status-im/nim-toml-serialization"
 requires "https://github.com/status-im/nim-chronicles"
 requires "https://github.com/status-im/nim-unittest2"
+requires "regex >= 0.27.0"
 
 task gendocs, "Generate documentation for the source modules":
   exec "nimble doc --project --index:on --outdir:docs/generated src/GameClient.nim"

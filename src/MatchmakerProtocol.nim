@@ -13,6 +13,7 @@ logScope:
 const
   MaxTcpFrameBytes* = 65_536
   MaxProbePacketBytes* = 256
+  DefaultConnectTimeoutMs* = 500
   MinLobbySize* = 2
   MaxLobbySize* = 4
 
@@ -73,17 +74,29 @@ proc newTcpListenSocket*(host: string, port: int): Socket =
   result.bindAddr(Port(port), host)
   result.listen()
 
-proc connectTcpMatchmaker*(host: string, port: int, connId = 1'u32): TcpMatchConn =
-  ## Connects a TCP socket to the matchmaker and switches it to non-blocking mode.
-  # TODO: `sock.connect` is blocking on the main UI thread. On Windows, connecting to a
-  # closed localhost port retries SYN and blocks for ~2s (and ~21s for an unreachable
-  # remote host), freezing the Raylib/ImGui window during reconnects. Switch to a
-  # non-blocking connect (with readiness polling) or run networking off the UI thread.
+proc connectTcpMatchmaker*(
+  host: string,
+  port: int,
+  connId = 1'u32,
+  timeoutMs = DefaultConnectTimeoutMs,
+): TcpMatchConn =
+  ## Connects a TCP socket to the matchmaker with a bounded timeout and
+  ## switches it to non-blocking mode.
+  # TODO: `sock.connect` still blocks the UI thread up to `timeoutMs` per server.
+  # Switch to a non-blocking connect (with readiness polling) or run networking
+  # off the UI thread if smoother reconnects are needed later.
   let sock = newSocket(
     Domain.AF_INET, SockType.SOCK_STREAM, Protocol.IPPROTO_TCP, buffered = false
   )
-  sock.connect(host, Port(port))
-  sock.getFd().setBlocking(false)
+  try:
+    sock.connect(host, Port(port), timeout = timeoutMs)
+    sock.getFd().setBlocking(false)
+  except CatchableError:
+    try:
+      sock.close()
+    except CatchableError:
+      discard
+    raise
   result = TcpMatchConn(
     id: connId,
     socket: sock,

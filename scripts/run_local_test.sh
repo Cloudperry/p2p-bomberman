@@ -149,7 +149,7 @@ fi
 echo "[run_local_test] Launching $CLIENTS client(s) connecting to $HOST:$PORT..."
 for (( i = 1; i <= CLIENTS; i++ )); do
   client_log="$LOG_DIR/client_${i}.log"
-  "$CLIENT_BIN" --host="$HOST" --port="$PORT" > "$client_log" 2>&1 &
+  "$CLIENT_BIN" --servers="$HOST:$PORT" > "$client_log" 2>&1 &
   CLIENT_PIDS+=("$!")
 done
 

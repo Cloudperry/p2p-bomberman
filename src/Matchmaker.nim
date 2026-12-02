@@ -1,5 +1,5 @@
 ## Minimal matchmaking server using TCP (`std/net`) for control messaging and
-## a raw UDP socket for NAT endpoint discovery.
+## a raw UDP socket on the same port for NAT endpoint discovery.
 
 import std/[algorithm, net, options, os, sequtils, strformat, strutils, tables]
 import pkg/[chronicles, confutils]
@@ -13,7 +13,6 @@ const
   MatchmakerConfigFile = "matchmaker.toml"
   DefaultBindHost* = "0.0.0.0"
   DefaultBindPort* = 1999
-  DefaultProbePort* = 0
   ProbeWaitTimeout* = 1.5
   PendingProbeTtl* = 30.0
 
@@ -34,13 +33,7 @@ type
       abbr: "p",
       name: "port",
       defaultValue: DefaultBindPort,
-      desc: "TCP port to listen on for matchmaking"
-    .}: int
-    probePort* {.
-      abbr: "u",
-      name: "probePort",
-      defaultValue: DefaultProbePort,
-      desc: "UDP port for NAT port detection (0 = same as --port)"
+      desc: "TCP and UDP port to listen on for matchmaking and NAT probing"
     .}: int
 
   MatchmakingQueue = seq[QueuedPlayer]
@@ -70,8 +63,7 @@ type
   MatchmakerServer* = object ## Steppable TCP matchmaking + UDP NAT-probe server instance.
     tcpServer*: Socket
     probeSock*: Socket
-    tcpPort*: int
-    udpPort*: int
+    port*: int
     nextConnId: uint32
     clients: seq[TcpMatchConn]
     queues: MatchmakingQueues
@@ -252,20 +244,21 @@ proc handleClientMsg(
 proc initMatchmakerServer*(
     host = DefaultBindHost,
     port = DefaultBindPort,
-    probePort = DefaultProbePort,
 ): MatchmakerServer =
-  ## Binds the TCP listen socket and UDP NAT-probe socket (`0` selects ephemeral ports).
-  let
-    requestedUdpPort = if probePort > 0: probePort else: port
-    tcpServer = newTcpListenSocket(host, port)
-    probeSock = newNonBlockingUdpSocket(host, requestedUdpPort)
-    (_, boundTcpPort) = tcpServer.getLocalAddr()
-    (_, boundUdpPort) = probeSock.getLocalAddr()
+  ## Binds the TCP listen socket and UDP NAT-probe socket on the same port
+  ## (`0` selects an ephemeral port shared by both sockets).
+  let tcpServer = newTcpListenSocket(host, port)
+  let (_, boundPort) = tcpServer.getLocalAddr()
+  var probeSock: Socket
+  try:
+    probeSock = newNonBlockingUdpSocket(host, boundPort.int)
+  except CatchableError:
+    tcpServer.close()
+    raise
   result = MatchmakerServer(
     tcpServer: tcpServer,
     probeSock: probeSock,
-    tcpPort: boundTcpPort.int,
-    udpPort: boundUdpPort.int,
+    port: boundPort.int,
     nextConnId: 1'u32,
   )
 
@@ -328,12 +321,11 @@ proc main() =
     ) {.gcsafe, raises: [ConfigurationError].} =
       sources.loadTomlConfigSource(MatchmakerConfigFile, conf.configFile),
   )
-  var server = initMatchmakerServer(cfg.host, cfg.port, cfg.probePort)
+  var server = initMatchmakerServer(cfg.host, cfg.port)
   defer:
     server.close()
 
-  info "Matchmaker listening", tcp = fmt"{cfg.host}:{server.tcpPort}",
-    udpProbe = fmt"{cfg.host}:{server.udpPort}"
+  info "Matchmaker listening", endpoint = fmt"{cfg.host}:{server.port}"
 
   while true:
     server.stepMatchmaker()
