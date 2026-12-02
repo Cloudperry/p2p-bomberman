@@ -61,27 +61,6 @@ proc encode*(msg: MatchmakerMsg): string =
   result.addUint32(payload.len.uint32)
   result.add(payload)
 
-proc decodeMatchmakerMsg(payload: string): MatchmakerMsg =
-  var offset = 0
-  payload.fromFlatty(offset, result)
-  case result
-  of MatchFound(yourId, peers):
-    # Older matchmakers wrote a zero leader ID before the roster. The current
-    # decoder reads that zero as an empty roster, leaving the real one unread.
-    if peers.len == 0 and offset < payload.len:
-      var legacyPeers: seq[PeerEndpoint]
-      payload.fromFlatty(offset, legacyPeers)
-      if legacyPeers.len notin MinLobbySize..MaxLobbySize:
-        raise newException(FlattyError, "flatty: invalid legacy matchmaking roster size")
-      result = MatchFound(yourId: yourId, peers: legacyPeers)
-  else:
-    discard
-  if offset != payload.len:
-    raise newException(
-      FlattyError,
-      fmt"flatty: trailing bytes after MatchmakerMsg ({payload.len - offset} extra bytes)",
-    )
-
 proc newTcpListenSocket*(host: string, port: int): Socket =
   ## Creates, binds, and listens on a non-blocking TCP server socket.
   result = newSocket(Domain.AF_INET, SockType.SOCK_STREAM, Protocol.IPPROTO_TCP, buffered = false)
@@ -220,7 +199,7 @@ proc pollMsgs*(conn: TcpMatchConn): seq[MatchmakerMsg] =
     let payload = conn.rxBuf[offset + 4 ..< offset + 4 + frameLen]
     offset += 4 + frameLen
     try:
-      result.add(decodeMatchmakerMsg(payload))
+      result.add(MatchmakerMsg.decodeFlattyExact(payload))
     except CatchableError as e:
       error "Rejected invalid TCP MatchmakerMsg",
         connId = conn.id, remote = fmt"{conn.remoteHost}:{conn.remotePort}",
