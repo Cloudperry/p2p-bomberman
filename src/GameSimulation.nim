@@ -1,7 +1,7 @@
 ## Deterministic grid simulation for the P2P Bomberman base game.
 ## Independent of Raylib rendering and socket/network transport.
 
-import std/[algorithm, hashes, options, sequtils, tables]
+import std/[algorithm, options, sequtils, tables]
 import pkg/vmath
 import ./Input
 
@@ -27,7 +27,7 @@ type
     cells*: seq[IVec2]
     expiresAtTick*: uint64
 
-  FrameData* = object ## Temporary per-frame input collection andframe input collection and action playback state.
+  FrameData* = object ## Temporary per-frame input collection and action playback state.
     pendingInputs*: TickInputs[ActionNames]
     currentPlayer*: int
     movePlayer*: seq[IVec2]
@@ -109,31 +109,6 @@ proc killPlayer*(sim: var GameSim, playerId: int) =
     if player.id == playerId:
       player.killPlayer()
       return
-
-func currentChecksum*(sim: GameSim): uint64 =
-  ## Computes a deterministic checksum of the current simulation state.
-  var h: Hash = 0
-  h = h !& hash(sim.simTick)
-  h = h !& hash(sim.players.len)
-  for p in sim.players:
-    h = h !& hash(p.id)
-    h = h !& hash(p.gridPos.x)
-    h = h !& hash(p.gridPos.y)
-    h = h !& hash(p.isAlive)
-  h = h !& hash(sim.bombs.len)
-  for bomb in sim.bombs:
-    h = h !& hash(bomb.ownerId)
-    h = h !& hash(bomb.gridPos.x)
-    h = h !& hash(bomb.gridPos.y)
-    h = h !& hash(bomb.detonatesAtTick)
-  h = h !& hash(sim.explosions.len)
-  for explosion in sim.explosions:
-    h = h !& hash(explosion.expiresAtTick)
-    h = h !& hash(explosion.cells.len)
-    for cell in explosion.cells:
-      h = h !& hash(cell.x)
-      h = h !& hash(cell.y)
-  result = cast[uint64](!$h)
 
 func winnerId*(sim: GameSim): Option[int] =
   ## Returns the sole living player's ID, or `none` when the game has no winner.

@@ -2,7 +2,7 @@
 ## (`Input`), Raylib rendering (`naylib` + `vmath`), Dear ImGui matchmaking UI
 ## (`imguin` + `RlImGui`), and main loop driving `GameNetworking` and `GameSimulation`.
 
-import std/[options, strformat, tables]
+import std/[hashes, options, strformat, tables]
 import pkg/raylib except Vec2, Vec3, Vec4, Ivec2, Ivec3, Ivec4
 import pkg/[confutils, vmath]
 import pkg/imguin/[cimgui, simple]
@@ -110,7 +110,7 @@ proc update(client: var GameClientState, dt: float) =
   # Run networking and react to events from peers
   for event in client.net.updateNetwork(
     client.sim.simTick,
-    client.sim.currentChecksum(),
+    hash(client.sim),
     frameData.pendingInputs,
     dt,
   ):
@@ -120,21 +120,21 @@ proc update(client: var GameClientState, dt: float) =
       client.sim.initSimulation(playerIds)
       client.winnerId = none(int)
       client.gameOverRemaining = 0.0
-      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+      client.net.recordChecksum(client.sim.simTick, hash(client.sim))
     of PeerExpired(peerId):
       client.sim.killPlayer(peerId)
-      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+      client.net.recordChecksum(client.sim.simTick, hash(client.sim))
     of StateSynced(syncedSim):
       # Set game state to state received from leader
       client.sim = syncedSim
-      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+      client.net.recordChecksum(client.sim.simTick, hash(client.sim))
     of SyncRequested:
       client.net.broadcastSyncState(client.sim)
     of TickReady(inputsForTick):
       # Record committed local tick inputs into the replay ring buffer and step simulation
       client.inputHistory.push(inputsForTick.getOrDefault(client.net.myId))
       client.sim.stepTick(frameData, inputsForTick)
-      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+      client.net.recordChecksum(client.sim.simTick, hash(client.sim))
 
   if client.net.phase == Playing:
     client.winnerId = client.sim.winnerId()

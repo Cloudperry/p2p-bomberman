@@ -1,11 +1,10 @@
 ## Peer-to-peer raw UDP protocol for NAT hole punching, handshakes, and
 ## grid-based gameplay synchronization using Nim 2.4 sum types.
 
-import std/net
+import std/[hashes, net]
 import ./[NetCommon, Input, GameSimulation]
-from ./CompactFlatty import VarUInt64
 
-export NetCommon, VarUInt64
+export NetCommon
 
 const
   MaxUdpPacketBytes* = 1400
@@ -22,12 +21,12 @@ type
     of PeerInput:
       lastTick*: uint64
       inputs*: TickInputs[ActionNames]
-      stateChecksum*: uint64
-      announcedLeaderTerm*: VarUInt64 ## Zero for regular input, positive when claiming leadership.
+      stateChecksum*: Hash
+      announcedLeaderTerm*: uint64 ## Zero for regular input, positive when claiming leadership.
     of SyncState:
       syncSeq*: uint64
       sim*: GameSim
-      syncLeaderTerm*: VarUInt64
+      syncLeaderTerm*: uint64
 
   ReceivedPeerPacket* = ReceivedUdpPacket[PeerMsg]
 

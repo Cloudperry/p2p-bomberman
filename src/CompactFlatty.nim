@@ -14,29 +14,6 @@ import pkg/flatty/binny
 
 export flatty
 
-type VarUInt64* = distinct uint64 ## An unsigned 64-bit integer encoded as a base-128 varint.
-
-proc toFlatty*(s: var string, x: VarUInt64) =
-  var value = uint64(x)
-  while value >= 0x80:
-    s.addUint8(uint8(value and 0x7f) or 0x80)
-    value = value shr 7
-  s.addUint8(uint8(value))
-
-proc fromFlatty*(s: string, i: var int, x: var VarUInt64) =
-  var value = 0'u64
-  for shift in countup(0, 63, 7):
-    if i >= s.len:
-      raise newException(FlattyError, "flatty: truncated uint64 varint")
-    let octet = s.readUint8(i)
-    inc i
-    if shift == 63 and octet > 1:
-      raise newException(FlattyError, "flatty: uint64 varint overflow")
-    value = value or (uint64(octet and 0x7f) shl shift)
-    if octet < 0x80:
-      x = VarUInt64(value)
-      return
-
 macro compactEnumOrds(T: typedesc[enum]): untyped =
   ## Returns the defined ordinals of holey enum `T` as a compile-time `array[N, int64]`.
   result = nnkBracket.newTree()

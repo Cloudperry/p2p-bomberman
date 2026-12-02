@@ -22,14 +22,14 @@ Tests live under `tests/` and use `status-im/nim-unittest2` (`suite` / `test` /
 ### Tests to Update on Architectural or Gameplay Changes
 - `tests/t_simulation_determinism.nim` — Verifies deterministic `GameSim`
   initialization, `stepTick` execution under different `Table` input insertion
-  orders, and `currentChecksum()` agreement. Update whenever `GameSim` fields,
-  `ActionNames`/`actions`, collision/resolution order, or checksum coverage
-  changes (especially when adding core Bomberman mechanics such as bombs,
-  timers, chain explosions, destructible tiles, and powerups).
+  orders, and `hash(sim)` agreement. Update whenever `GameSim` fields,
+  `ActionNames`/`actions`, or collision/resolution order changes (especially
+  when adding Bomberman mechanics such as chain explosions, destructible tiles,
+  and powerups).
 - `tests/t_lockstep_sync.nim` — Headless multi-peer UDP integration suite whose
   `stepPeer` helper mirrors `GameClient.update`'s `NetEvent` loop. Update
   whenever `NetEvent`, `PeerMsg`, sub-tick/history input buffering, `SyncState`
-  recovery, bully leader election, or peer timeout/rejoin behavior changes in
+  recovery, leader succession, or peer timeout/rejoin behavior changes in
   `GameNetworking` or `GameClient`.
 - `tests/t_matchmaking_flow.nim` — End-to-end loopback test driving
   `MatchmakerServer` (`Matchmaker.nim`) and `GameNet` from `Searching` through

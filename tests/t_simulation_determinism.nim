@@ -1,7 +1,7 @@
-## Unit tests for deterministic `GameSimulation` execution and checksumming
+## Unit tests for deterministic `GameSimulation` execution and hashing
 ## across different player/packet arrival orders.
 
-import std/[options, tables]
+import std/[hashes, options, tables]
 import pkg/[unittest2, vmath]
 import GameSimulation, Input
 
@@ -50,7 +50,7 @@ suite "GameSimulation determinism":
 
     check:
       simForward == simShuffled
-      simForward.currentChecksum() == simShuffled.currentChecksum()
+      hash(simForward) == hash(simShuffled)
 
   test "stepTick is deterministic regardless of Table input insertion order":
     # Each peer inserts local and remote `PeerInput`s into `tickInputs[tick]` in
@@ -101,7 +101,7 @@ suite "GameSimulation determinism":
 
       check:
         simA == simB
-        simA.currentChecksum() == simB.currentChecksum()
+        hash(simA) == hash(simB)
 
     check:
       simA.simTick == 3
@@ -144,7 +144,7 @@ suite "GameSimulation determinism":
       sim.stepTick(frameData, idleInputs)
     check sim.bombs.len == 1
 
-    let checksumBeforeExplosion = sim.currentChecksum()
+    let checksumBeforeExplosion = hash(sim)
     sim.stepTick(frameData, idleInputs)
     check:
       sim.bombs.len == 0
@@ -153,11 +153,11 @@ suite "GameSimulation determinism":
       not sim.players[1].isAlive
       sim.players[2].isAlive
       ivec2(2, 2) notin sim.explosions[0].cells
-      sim.currentChecksum() != checksumBeforeExplosion
+      hash(sim) != checksumBeforeExplosion
 
-    let checksumWithSurvivor = sim.currentChecksum()
+    let checksumWithSurvivor = hash(sim)
     sim.players[2].isAlive = false
-    check sim.currentChecksum() != checksumWithSurvivor
+    check hash(sim) != checksumWithSurvivor
 
     let spectatorPosition = sim.players[1].gridPos
     sim.stepTick(frameData, {1: @[moveAction(MoveDown)]}.toTable)

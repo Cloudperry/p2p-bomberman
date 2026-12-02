@@ -4,7 +4,7 @@
 ## Emits `NetEvent`s rather than mutating `GameSim` directly so `GameClient`
 ## remains the single owner of simulation state and lifecycle.
 
-import std/[monotimes, random, sequtils, strformat, strutils, tables]
+import std/[hashes, monotimes, random, sequtils, strformat, strutils, tables]
 import pkg/chronicles
 import ./[NetCommon, MatchmakerProtocol, PeerProtocol, GameSimulation, Input]
 
@@ -93,7 +93,7 @@ type
     lastAppliedSyncSeq: uint64
     queuedInputs: TickInputs[ActionNames]
     tickInputs: Table[uint64, Table[int, TickInputs[ActionNames]]]
-    localChecksums: Table[uint64, uint64]
+    localChecksums: Table[uint64, Hash]
 
 proc sendToPeerCandidates(ps: PeerSocket, status: PeerStatus, msg: PeerMsg) =
   ## Sends `msg` to the nominated active endpoint if known, or to all ICE candidates.
@@ -269,7 +269,7 @@ proc broadcastToPeers*(net: GameNet, msg: PeerMsg) =
   for status in net.peers.values:
     net.peerSock.socket.sendUdpPacket(status.activeAddr, msg)
 
-proc recordChecksum*(net: var GameNet, tick: uint64, checksum: uint64) =
+proc recordChecksum*(net: var GameNet, tick: uint64, checksum: Hash) =
   ## Records the local simulation checksum at `tick` for leader desync detection.
   ## Store the pre-step checksum under `sim.simTick` so `localChecksums[T]` always
   ## matches the checksum peers send in `PeerInput(lastTick: T)`.
@@ -282,7 +282,7 @@ proc broadcastSyncState*(net: var GameNet, sim: GameSim) =
     senderId: net.myId,
     syncSeq: net.nextSyncSeq,
     sim: sim,
-    syncLeaderTerm: VarUInt64(net.leaderTerm),
+    syncLeaderTerm: net.leaderTerm,
   ))
 
 func allInputsReadyForCurrentTick(net: GameNet, simTick: uint64): bool =
@@ -345,7 +345,7 @@ proc handleLeaderAnnouncement(net: var GameNet, playerId: int, term: uint64) =
     net.setLeader(playerId, term)
 
 proc broadcastLocalInput(
-  net: GameNet, tick: uint64, checksum: uint64, inputs: TickInputs[ActionNames],
+  net: GameNet, tick: uint64, checksum: Hash, inputs: TickInputs[ActionNames],
 ) =
   # Repeating the announcement on each input lets peers recover from UDP packet loss.
   let announcedTerm = if net.myId == net.leaderId: net.leaderTerm else: 0'u64
@@ -354,7 +354,7 @@ proc broadcastLocalInput(
     lastTick: tick,
     inputs: inputs,
     stateChecksum: checksum,
-    announcedLeaderTerm: VarUInt64(announcedTerm),
+    announcedLeaderTerm: announcedTerm,
   ))
 
 proc updateMatchmaking(
@@ -474,7 +474,7 @@ proc pruneTicksBefore[V](t: var Table[uint64, V], minTick: uint64) =
 proc handlePeerPackets(
   net: var GameNet,
   activeTick: var uint64,
-  activeChecksum: var uint64,
+  activeChecksum: var Hash,
   nowSec: float,
   events: var seq[NetEvent],
   syncRequested: var bool,
@@ -506,8 +506,8 @@ proc handlePeerPackets(
 
     of PeerInput(lastTick, inputs, stateChecksum, announcedLeaderTerm):
       if sid in net.peers:
-        if net.phase == Playing and uint64(announcedLeaderTerm) != 0:
-          net.handleLeaderAnnouncement(sid, uint64(announcedLeaderTerm))
+        if net.phase == Playing and announcedLeaderTerm != 0:
+          net.handleLeaderAnnouncement(sid, announcedLeaderTerm)
         if lastTick >= activeTick:
           if lastTick notin net.tickInputs:
             net.tickInputs[lastTick] = default(Table[int, TickInputs[ActionNames]])
@@ -518,24 +518,24 @@ proc handlePeerPackets(
           if stateChecksum != localChecksum:
             warn "Checksum mismatch detected; broadcasting SyncState", topics = "sync",
               peerId = sid, tick = lastTick, leaderTick = activeTick,
-              peerChecksum = fmt"0x{stateChecksum:016x}",
-              localChecksum = fmt"0x{localChecksum:016x}"
+              peerChecksum = "0x" & stateChecksum.toHex(),
+              localChecksum = "0x" & localChecksum.toHex()
             syncRequested = true
 
     of SyncState(syncSeq, remoteSim, syncLeaderTerm):
       if net.phase == Playing and sid in net.peers and sid == net.leaderId and
-          uint64(syncLeaderTerm) == net.leaderTerm and
+          syncLeaderTerm == net.leaderTerm and
           syncSeq > net.lastAppliedSyncSeq:
         var syncedSim = remoteSim
         # A snapshot can predate a peer's permanent removal from this match.
         for playerId in net.leaderOrder:
           if playerId != net.myId and playerId notin net.peers:
             syncedSim.killPlayer(playerId)
-        let syncedChecksum = syncedSim.currentChecksum()
+        let syncedChecksum = hash(syncedSim)
         warn "Applying SyncState from leader", topics = "sync",
           leaderId = sid, syncSeq, localTick = activeTick, syncedTick = syncedSim.simTick,
-          localChecksum = fmt"0x{activeChecksum:016x}",
-          syncedChecksum = fmt"0x{syncedChecksum:016x}"
+          localChecksum = "0x" & activeChecksum.toHex(),
+          syncedChecksum = "0x" & syncedChecksum.toHex()
         net.lastAppliedSyncSeq = syncSeq
         activeTick = syncedSim.simTick
         activeChecksum = syncedChecksum
@@ -577,7 +577,7 @@ proc updateHolePunching(net: var GameNet, nowSec: float) =
 proc updatePlaying(
   net: var GameNet,
   activeTick: uint64,
-  activeChecksum: uint64,
+  activeChecksum: Hash,
   frameInputs: TickInputs[ActionNames],
   dt: float,
   nowSec: float,
@@ -630,7 +630,7 @@ proc updatePlaying(
 proc updateNetwork*(
   net: var GameNet,
   simTick: uint64,
-  simChecksum: uint64,
+  simChecksum: Hash,
   frameInputs: TickInputs[ActionNames],
   dt: float,
   nowSec = monotonicNowSec(),

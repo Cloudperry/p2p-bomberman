@@ -2,7 +2,7 @@
 ## input batching, packet-loss resend / fallback timeout, and leader `SyncState`
 ## desync recovery.
 
-import std/[options, os, tables]
+import std/[hashes, options, os, tables]
 import pkg/[unittest2, vmath]
 import GameNetworking, GameSimulation, Input, PeerProtocol
 
@@ -44,7 +44,7 @@ proc initPeerMesh(peerCount: int, nowSec: float, leaderId = 0): seq[TestPeer] =
     result[id].sim.initSimulation(playerIds)
     result[id].net.recordChecksum(
       result[id].sim.simTick,
-      result[id].sim.currentChecksum(),
+      hash(result[id].sim),
     )
 
 proc closeAll(peers: var openArray[TestPeer]) =
@@ -61,7 +61,7 @@ proc stepPeer(
   var frameData = FrameData(pendingInputs: pendingInputs)
   result = peer.net.updateNetwork(
     peer.sim.simTick,
-    peer.sim.currentChecksum(),
+    hash(peer.sim),
     frameData.pendingInputs,
     dt,
     nowSec = nowSec,
@@ -71,19 +71,19 @@ proc stepPeer(
     of MatchStarted(playerIds):
       peer.history.clear()
       peer.sim.initSimulation(playerIds)
-      peer.net.recordChecksum(peer.sim.simTick, peer.sim.currentChecksum())
+      peer.net.recordChecksum(peer.sim.simTick, hash(peer.sim))
     of PeerExpired(peerId):
       peer.sim.killPlayer(peerId)
-      peer.net.recordChecksum(peer.sim.simTick, peer.sim.currentChecksum())
+      peer.net.recordChecksum(peer.sim.simTick, hash(peer.sim))
     of StateSynced(syncedSim):
       peer.sim = syncedSim
-      peer.net.recordChecksum(peer.sim.simTick, peer.sim.currentChecksum())
+      peer.net.recordChecksum(peer.sim.simTick, hash(peer.sim))
     of SyncRequested:
       peer.net.broadcastSyncState(peer.sim)
     of TickReady(inputsForTick):
       peer.history.push(inputsForTick.getOrDefault(peer.net.myId))
       peer.sim.stepTick(frameData, inputsForTick)
-      peer.net.recordChecksum(peer.sim.simTick, peer.sim.currentChecksum())
+      peer.net.recordChecksum(peer.sim.simTick, hash(peer.sim))
 
 proc pumpLockstepTick(peers: var openArray[TestPeer], nowSec: var float) =
   ## Advances one full lockstep tick across all `peers` and delivers loopback UDP packets.
@@ -123,8 +123,8 @@ suite "P2P lockstep synchronization and desync recovery":
       peers[0].sim.simTick == 1
       peers[1].sim == peers[0].sim
       peers[2].sim == peers[0].sim
-      peers[1].sim.currentChecksum() == peers[0].sim.currentChecksum()
-      peers[2].sim.currentChecksum() == peers[0].sim.currentChecksum()
+      hash(peers[1].sim) == hash(peers[0].sim)
+      hash(peers[2].sim) == hash(peers[0].sim)
       peers[0].sim.players[0].gridPos == ivec2(2, 1)
       peers[0].sim.players[1].gridPos == ivec2(10, 9)
       peers[0].sim.players[2].gridPos == ivec2(11, 1) # blocked by top border wall
@@ -164,7 +164,7 @@ suite "P2P lockstep synchronization and desync recovery":
       peers[0].sim.simTick == 3
       peers[1].sim == peers[0].sim
       peers[2].sim == peers[0].sim
-      peers[1].sim.currentChecksum() == peers[0].sim.currentChecksum()
+      hash(peers[1].sim) == hash(peers[0].sim)
 
     # Also verify rollback when a follower's `simTick` runs ahead of the leader.
     peers[1].sim.simTick = 6

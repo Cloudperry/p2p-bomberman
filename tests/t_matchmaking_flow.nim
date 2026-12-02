@@ -1,7 +1,7 @@
 ## Simple end-to-end test covering TCP matchmaking, UDP NAT probing,
 ## P2P UDP hole punching / handshaking, and transition into lockstep `Playing`.
 
-import std/[net, os, tables]
+import std/[hashes, net, os, tables]
 import pkg/flatty/binny
 import pkg/unittest2
 import GameNetworking, GameSimulation, Matchmaker, MatchmakerProtocol
@@ -18,7 +18,7 @@ proc stepClient(client: var TestClient, dt: float, nowSec: float) =
   var frameData = FrameData()
   for event in client.net.updateNetwork(
     client.sim.simTick,
-    client.sim.currentChecksum(),
+    hash(client.sim),
     frameData.pendingInputs,
     dt,
     nowSec = nowSec,
@@ -26,18 +26,18 @@ proc stepClient(client: var TestClient, dt: float, nowSec: float) =
     case event
     of MatchStarted(playerIds):
       client.sim.initSimulation(playerIds)
-      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+      client.net.recordChecksum(client.sim.simTick, hash(client.sim))
     of PeerExpired(peerId):
       client.sim.killPlayer(peerId)
-      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+      client.net.recordChecksum(client.sim.simTick, hash(client.sim))
     of StateSynced(syncedSim):
       client.sim = syncedSim
-      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+      client.net.recordChecksum(client.sim.simTick, hash(client.sim))
     of SyncRequested:
       client.net.broadcastSyncState(client.sim)
     of TickReady(inputsForTick):
       client.sim.stepTick(frameData, inputsForTick)
-      client.net.recordChecksum(client.sim.simTick, client.sim.currentChecksum())
+      client.net.recordChecksum(client.sim.simTick, hash(client.sim))
 
 suite "Matchmaking to P2P gameplay flow":
   test "two clients matchmake, hole-punch over UDP, and enter lockstep play":
@@ -89,7 +89,7 @@ suite "Matchmaking to P2P gameplay flow":
     check:
       clientA.sim.simTick == 1
       clientB.sim.simTick == 1
-      clientA.sim.currentChecksum() == clientB.sim.currentChecksum()
+      hash(clientA.sim) == hash(clientB.sim)
 
     clientA.net.returnToIdle()
     clientB.net.returnToIdle()
