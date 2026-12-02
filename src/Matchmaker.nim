@@ -1,15 +1,16 @@
 ## Minimal matchmaking server using TCP (`std/net`) for control messaging and
 ## a raw UDP socket for NAT endpoint discovery.
 
-import std/[algorithm, net, os, sequtils, strformat, strutils, tables]
+import std/[algorithm, net, options, os, sequtils, strformat, strutils, tables]
 import pkg/[chronicles, confutils]
-import ./MatchmakerProtocol
+import ./[AppConfig, MatchmakerProtocol]
 
 logScope:
   topics = "mm"
 
 const
   AppDesc = "P2P Bomberman Matchmaker Server"
+  MatchmakerConfigFile = "matchmaker.toml"
   DefaultBindHost* = "0.0.0.0"
   DefaultBindPort* = 1999
   DefaultProbePort* = 0
@@ -18,6 +19,11 @@ const
 
 type
   MatchmakerConfig = object
+    configFile* {.
+      abbr: "c",
+      name: "configFile",
+      desc: "Path to TOML configuration file"
+    .}: Option[InputFile]
     host* {.
       abbr: "H",
       name: "host",
@@ -314,7 +320,14 @@ proc stepMatchmaker*(server: var MatchmakerServer, nowSec = monotonicNowSec()) =
     prunePendingProbes(server.pendingProbes, nowSec)
 
 proc main() =
-  let cfg = MatchmakerConfig.load(copyrightBanner = AppDesc)
+  let cfg = MatchmakerConfig.load(
+    copyrightBanner = AppDesc,
+    secondarySources = proc(
+      conf: MatchmakerConfig,
+      sources: auto,
+    ) {.gcsafe, raises: [ConfigurationError].} =
+      sources.loadTomlConfigSource(MatchmakerConfigFile, conf.configFile),
+  )
   var server = initMatchmakerServer(cfg.host, cfg.port, cfg.probePort)
   defer:
     server.close()

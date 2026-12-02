@@ -6,13 +6,14 @@ import std/[hashes, options, strformat, tables]
 import pkg/raylib except Vec2, Vec3, Vec4, Ivec2, Ivec3, Ivec4
 import pkg/[confutils, vmath]
 import pkg/imguin/[cimgui, simple]
-import ./[GameSimulation, GameNetworking, Input, RaylibConverters]
+import ./[AppConfig, GameSimulation, GameNetworking, Input, RaylibConverters]
 import ./external/RlImGui
 
 const
   WindowWidth = 960
   WindowHeight = 760
-  WindowTitle = "P2P Bomberman Base"
+  WindowTitle = "P2P Bomberman"
+  ClientConfigFile = "game.toml"
   DefaultServerHost = "127.0.0.1"
   DefaultServerPort = 1999
   DefaultProbePort = 0
@@ -29,6 +30,11 @@ const
 
 type
   GameConfig = object
+    configFile* {.
+      abbr: "c",
+      name: "configFile",
+      desc: "Path to TOML configuration file"
+    .}: Option[InputFile]
     host* {.
       abbr: "H",
       name: "host",
@@ -216,7 +222,7 @@ proc drawPlaying(client: GameClientState, winW, winH: int) =
       elif p.id == client.net.leaderId: fmt"P{p.id}*"
       else: fmt"P{p.id}"
     drawText(tag, px + 4, py + 4, 16, RayWhite)
-    
+
   if client.winnerId.isSome:
     drawText(
       fmt"Player {client.winnerId.get} wins!",
@@ -306,7 +312,14 @@ proc draw(client: var GameClientState) =
   rlImGuiEnd()
 
 proc main() =
-  let cfg = GameConfig.load(copyrightBanner = WindowTitle)
+  let cfg = GameConfig.load(
+    copyrightBanner = WindowTitle,
+    secondarySources = proc(
+      conf: GameConfig,
+      sources: auto,
+    ) {.gcsafe, raises: [ConfigurationError].} =
+      sources.loadTomlConfigSource(ClientConfigFile, conf.configFile),
+  )
   setConfigFlags(flags(Msaa4xHint, WindowResizable))
   initWindow(WindowWidth, WindowHeight, WindowTitle)
   defer:

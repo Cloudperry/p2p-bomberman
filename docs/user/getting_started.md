@@ -36,6 +36,14 @@ This builds two executables into `bin/`:
 - `bin/bomberman-matchmaker` (or `bin\bomberman-matchmaker.exe` on Windows) — TCP matchmaking and UDP NAT-probe server.
 - `bin/bomberman-game` (or `bin\bomberman-game.exe` on Windows) — Raylib + Dear ImGui desktop game client.
 
+## Configuration Files (TOML)
+
+Both binaries automatically load a TOML configuration file (unless overridden with `--configFile` / `-c`). CLI flags and environment variables override values from the config file.
+
+Lookup order:
+1. User config directory (`$XDG_CONFIG_HOME/p2p-bomberman/<name>.toml`, falling back to `~/.config/p2p-bomberman/<name>.toml` on Linux/macOS or `%APPDATA%\p2p-bomberman\<name>.toml` on Windows).
+2. One directory up from the binary: `../config/<name>.toml` (e.g., `config/game.toml` and `config/matchmaker.toml` in this repository or a self-contained release).
+
 ## Running the Matchmaker Server
 
 Start the matchmaker on a host reachable by all players (defaults to TCP `0.0.0.0:1999` and UDP NAT-probe port `1999`):
@@ -46,6 +54,7 @@ Start the matchmaker on a host reachable by all players (defaults to TCP `0.0.0.
 
 Common options (`./bin/bomberman-matchmaker --help` for the full list):
 
+- `--configFile=<path>` (`-c`) — Explicit path to a TOML configuration file (default lookup: `matchmaker.toml`).
 - `--host=0.0.0.0` (`-H`) — Bind interface address.
 - `--port=1999` (`-p`) — TCP port for matchmaking control messages.
 - `--probePort=0` (`-u`) — UDP port for NAT endpoint discovery (`0` reuses `--port`).
@@ -66,6 +75,7 @@ To connect to a remote matchmaker:
 
 Common options (`./bin/bomberman-game --help` for the full list):
 
+- `--configFile=<path>` (`-c`) — Explicit path to a TOML configuration file (default lookup: `game.toml`).
 - `--host=127.0.0.1` (`-H`) — Matchmaker IP address or hostname.
 - `--port=1999` (`-p`) — Matchmaker TCP port.
 - `--probePort=0` (`-u`) — Matchmaker UDP NAT-probe port (`0` reuses `--port`).

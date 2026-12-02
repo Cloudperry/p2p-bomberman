@@ -18,6 +18,7 @@ requires "https://github.com/dinau/imguin"
 requires "https://github.com/treeform/vmath"
 requires "https://github.com/treeform/flatty#9c3f14cc287890b742196b4f0f74f0b9faab29cb"
 requires "https://github.com/status-im/nim-confutils"
+requires "https://github.com/status-im/nim-toml-serialization"
 requires "https://github.com/status-im/nim-chronicles"
 requires "https://github.com/status-im/nim-unittest2"
 

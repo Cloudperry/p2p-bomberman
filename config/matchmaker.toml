@@ -1,0 +1,10 @@
+# P2P Bomberman matchmaker server configuration.
+# CLI flags and BOMBERMAN_MATCHMAKER_* environment variables override these values.
+#
+# Lookup order (unless --configFile is passed):
+#   1. $XDG_CONFIG_HOME/p2p-bomberman/matchmaker.toml (default: ~/.config/p2p-bomberman/matchmaker.toml)
+#   2. <binary-dir>/../config/matchmaker.toml
+
+host = "0.0.0.0"
+port = 1999
+probePort = 0

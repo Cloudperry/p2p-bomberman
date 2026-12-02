@@ -26,7 +26,7 @@ The system is written in Nim using raw TCP and non-blocking UDP sockets (`std/ne
 If you are new to the repository or reviewing the implementation, start from the two **program entry points** (`src/GameClient.nim` and `src/Matchmaker.nim`), which wire together the core networking and simulation modules:
 
 ### Program Entry Points
-- **[`src/GameClient.nim`](src/GameClient.nim)** (`bomberman-game`) — Game client executable: CLI configuration, Raylib 2D arena rendering, Dear ImGui lobby/network status UI, keyboard input capture, and the main loop connecting `GameNetworking` events to `GameSimulation`.
+- **[`src/GameClient.nim`](src/GameClient.nim)** (`bomberman-game`) — Game client executable: CLI/TOML configuration, Raylib 2D arena rendering, Dear ImGui lobby/network status UI, keyboard input capture, and the main loop connecting `GameNetworking` events to `GameSimulation`.
 - **[`src/Matchmaker.nim`](src/Matchmaker.nim)** (`bomberman-matchmaker`) — Headless matchmaker executable: non-blocking TCP server and UDP NAT-probe listener that groups queued players by lobby size, initiates UDP hole punching, and computes the RTT-ranked initial leader order.
 
 ### Core Distributed & Gameplay Logic
@@ -38,7 +38,7 @@ If you are new to the repository or reviewing the implementation, start from the
 - **[`src/MatchmakerProtocol.nim`](src/MatchmakerProtocol.nim)** — Client–matchmaker length-prefixed TCP messages (`FindGame`, `MatchFound`, `StartHolePunch`, `PeerReady`, `StartGame`, …) and UDP NAT-probe packets (`ProbeRegister`, `ProbeKeepAlive`).
 - **[`src/NetCommon.nim`](src/NetCommon.nim)** — Shared IPv4/IPv6 endpoint types, ICE candidate deduplication, monotonic clock helpers, and non-blocking UDP send/receive primitives.
 
-> **Supporting helpers & external code:** Low-level plumbing lives in [`src/Input.nim`](src/Input.nim) and [`src/CircularBuffer.nim`](src/CircularBuffer.nim) (action input encoding and ring buffer), [`src/CompactFlatty.nim`](src/CompactFlatty.nim) and [`src/RaylibConverters.nim`](src/RaylibConverters.nim) (binary enum serialization and Raylib type conversions), and `src/external/` (`rlImGui` Git submodule bridging Raylib and Dear ImGui).
+> **Supporting helpers & external code:** Low-level plumbing lives in [`src/AppConfig.nim`](src/AppConfig.nim) and `config/` (TOML config discovery/loading for `game.toml` and `matchmaker.toml`), [`src/Input.nim`](src/Input.nim) and [`src/CircularBuffer.nim`](src/CircularBuffer.nim) (action input encoding and ring buffer), [`src/CompactFlatty.nim`](src/CompactFlatty.nim) and [`src/RaylibConverters.nim`](src/RaylibConverters.nim) (binary enum serialization and Raylib type conversions), and `src/external/` (`rlImGui` Git submodule bridging Raylib and Dear ImGui).
 
 ---
 
@@ -80,7 +80,7 @@ To run across multiple machines or VMs, start the matchmaker on a reachable host
 ./bin/bomberman-game --host=<matchmaker-ip> --port=1999
 ```
 
-In each client window, select the target **Lobby size** (e.g., `3` or `4`) and click **Find game**. Pass `--help` to either binary to see all CLI flags (including custom P2P UDP ports).
+Both binaries also load TOML configuration files automatically (`$XDG_CONFIG_HOME/p2p-bomberman/<name>.toml` first, falling back to `../config/<name>.toml` relative to the executable, or `--configFile=<path>`). In each client window, select the target **Lobby size** (e.g., `3` or `4`) and click **Find game**. Pass `--help` to either binary to see all CLI flags (including custom P2P UDP ports).
 
 For quick single-machine development testing, helper scripts in `scripts/` launch a local matchmaker and `N` game clients with per-process logs under `logs/`:
 
@@ -96,7 +96,7 @@ For quick single-machine development testing, helper scripts in `scripts/` launc
 
 ## Automated Tests
 
-Headless automated tests live under `tests/` and cover simulation determinism under varying input orders (`t_simulation_determinism.nim`), end-to-end matchmaking + UDP hole punching (`t_matchmaking_flow.nim`), and multi-peer UDP lockstep synchronization, Bully leader election, and leader `SyncState` desync recovery (`t_lockstep_sync.nim`):
+Headless automated tests live under `tests/` and cover TOML config loading (`t_config.nim`), simulation determinism under varying input orders (`t_simulation_determinism.nim`), end-to-end matchmaking + UDP hole punching (`t_matchmaking_flow.nim`), and multi-peer UDP lockstep synchronization, Bully leader election, and leader `SyncState` desync recovery (`t_lockstep_sync.nim`):
 
 ```sh
 nimble test
