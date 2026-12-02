@@ -33,10 +33,10 @@ type
     HolePunching
     Playing
 
-  ElectionState* {.pure.} = enum
+  ElectionState* = enum
     Settled
-    Electing
-    WaitingCoord
+    ElectionActive
+    WaitingForLeader
 
   NetEvent* = object ## Simulation lifecycle and lockstep events emitted by `updateNetwork`.
     case
@@ -380,7 +380,7 @@ proc startElection(net: var GameNet, activeTick: uint64, nowSec: float): bool =
   if not hasHigherPeer:
     net.becomeCoordinator(activeTick, nowSec)
     return false
-  net.electionState = Electing
+  net.electionState = ElectionActive
   net.electionDeadline = nowSec + ElectionTimeout
   net.sendElectionToHigherPeers(nowSec)
   result = true
@@ -401,12 +401,12 @@ proc updateElection(net: var GameNet, activeTick: uint64, nowSec: float) =
       if net.startElection(activeTick, nowSec):
         warn "Leader disconnected, broadcasting ELECTION", topics = "elections",
           localId = net.myId, leaderId = prevLeaderId
-  of Electing:
+  of ElectionActive:
     if nowSec >= net.electionDeadline:
       net.becomeCoordinator(activeTick, nowSec)
     elif nowSec - net.lastElectionSend >= ElectionRetryInterval:
       net.sendElectionToHigherPeers(nowSec)
-  of WaitingCoord:
+  of WaitingForLeader:
     if nowSec >= net.electionDeadline:
       if net.startElection(activeTick, nowSec):
         warn "Timed out waiting for COORDINATOR, broadcasting ELECTION",
@@ -632,8 +632,8 @@ proc handlePeerPackets(
 
     of ElectionOk:
       if net.phase == Playing and sid in net.peers and
-          net.electionState == Electing and net.outranks(sid, net.myId):
-        net.electionState = WaitingCoord
+          net.electionState == ElectionActive and net.outranks(sid, net.myId):
+        net.electionState = WaitingForLeader
         net.electionDeadline = nowSec + CoordinatorTimeout
         info "Received OK from other peer, waiting for leader to send COORDINATOR",
           topics = "elections", localId = net.myId, fromPeer = sid
@@ -648,7 +648,7 @@ proc handlePeerPackets(
               info "Accepted lower COORDINATOR to sync before preempting",
                 topics = "elections", localId = net.myId, leaderId = sid, term = coordTerm,
                 localTick = activeTick, coordTick
-          elif coordTerm >= net.leaderTerm and net.electionState != Electing:
+          elif coordTerm >= net.leaderTerm and net.electionState != ElectionActive:
             net.leaderTerm = coordTerm
             info "Preempting lower leader", topics = "elections",
               localId = net.myId, fromPeer = sid, term = coordTerm

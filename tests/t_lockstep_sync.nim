@@ -312,13 +312,13 @@ suite "P2P lockstep synchronization and desync recovery":
     # Initial leader P2 stops responding. Lowest peer P0 notices first and sends ELECTION.
     now += PeerDisconnectTimeout + 0.01
     discard peers[0].stepPeer(0.0, now)
-    check peers[0].net.electionState == ElectionState.Electing
+    check peers[0].net.electionState == ElectionActive
 
     # Drop P0's first ELECTION to P1 to test UDP loss recovery via retry.
     sleep(2)
     discard peers[1].net.peerSock.pollPeerPackets()
     discard peers[3].stepPeer(0.0, now) # P3 receives ELECTION, replies OK and starts ELECTION
-    check peers[3].net.electionState == ElectionState.Electing
+    check peers[3].net.electionState == ElectionActive
 
     # P0 receives OK from P3 -> WaitingCoord. Retry fires and P1 receives ELECTION -> replies OK.
     now += ElectionRetryInterval + 0.01
@@ -331,9 +331,9 @@ suite "P2P lockstep synchronization and desync recovery":
     discard peers[3].stepPeer(0.0, now)
 
     check:
-      peers[0].net.electionState == ElectionState.WaitingCoord
-      peers[3].net.electionState == ElectionState.WaitingCoord
-      peers[1].net.electionState == ElectionState.Electing
+      peers[0].net.electionState == WaitingForLeader
+      peers[3].net.electionState == WaitingForLeader
+      peers[1].net.electionState == ElectionActive
 
     # After ElectionTimeout, P1 wins term 2 and sends COORDINATOR; drop P0's initial copy
     # and verify CoordinatorResendInterval heals P0.
@@ -479,17 +479,17 @@ suite "P2P lockstep synchronization and desync recovery":
     sleep(2)
     discard peers[2].stepPeer(0.0, now) # P2 receives OK -> WaitingCoord
     check:
-      peers[1].net.electionState == ElectionState.Electing
-      peers[2].net.electionState == ElectionState.WaitingCoord
+      peers[1].net.electionState == ElectionActive
+      peers[2].net.electionState == WaitingForLeader
 
     # P1 crashes before becoming Coordinator; P2 times out and elects itself.
     now += CoordinatorTimeout + 0.01
     discard peers[2].stepPeer(0.0, now)
-    check peers[2].net.electionState == ElectionState.Electing
+    check peers[2].net.electionState == ElectionActive
 
     now += ElectionTimeout + 0.01
     discard peers[2].stepPeer(0.0, now)
     check:
       peers[2].net.leaderId == 2
       peers[2].net.leaderTerm == 2
-      peers[2].net.electionState == ElectionState.Settled
+      peers[2].net.electionState == Settled
