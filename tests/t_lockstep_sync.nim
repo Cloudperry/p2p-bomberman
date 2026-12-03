@@ -493,3 +493,64 @@ suite "P2P lockstep synchronization and desync recovery":
       peers[2].net.leaderId == 2
       peers[2].net.leaderTerm == 2
       peers[2].net.electionState == Settled
+
+  test "dropHalfOutboundInputs executes locally while randomly dropping outbound inputs":
+    var
+      now = 140.0
+      peers = initPeerMesh(peerCount = 2, nowSec = now)
+    defer:
+      peers.closeAll()
+
+    peers[1].net.dropHalfOutboundInputs = true
+
+    var
+      localTicks = 0
+      localWithInput = 0
+      remoteTicks = 0
+      remoteWithInput = 0
+      sawSyncState = false
+
+    proc recordEvents(events: seq[NetEvent], isLocal: bool) =
+      for ev in events:
+        case ev
+        of TickReady(inputs):
+          if isLocal:
+            inc localTicks
+            if inputs.getOrDefault(1).len == 1:
+              inc localWithInput
+          else:
+            inc remoteTicks
+            if inputs.getOrDefault(1).len == 1:
+              inc remoteWithInput
+        of StateSynced:
+          if isLocal:
+            sawSyncState = true
+        else:
+          discard
+
+    for i in 0 ..< 32:
+      now += TickInterval
+      let action = if i mod 2 == 0: MoveLeft else: MoveRight
+      recordEvents(peers[0].stepPeer(TickInterval, now), isLocal = false)
+      recordEvents(peers[1].stepPeer(TickInterval, now, @[moveAction(action)]), isLocal = true)
+      sleep(2)
+      recordEvents(peers[0].stepPeer(0.0, now), isLocal = false)
+      recordEvents(peers[1].stepPeer(0.0, now), isLocal = true)
+      sleep(2)
+      recordEvents(peers[1].stepPeer(0.0, now), isLocal = true)
+
+    check:
+      localTicks == 32
+      localWithInput == 32
+      remoteTicks == 32
+      remoteWithInput > 0
+      remoteWithInput < remoteTicks
+      sawSyncState
+
+    # Disabling the toggle lets both peers stay in lockstep without further desync.
+    peers[1].net.dropHalfOutboundInputs = false
+    peers.pumpLockstepTick(now)
+    peers.pumpLockstepTick(now)
+    check:
+      peers[0].sim == peers[1].sim
+      hash(peers[0].sim) == hash(peers[1].sim)

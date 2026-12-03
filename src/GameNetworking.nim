@@ -106,6 +106,7 @@ type
     holePunchStartedAt: float
 
     # Lockstep tick synchronization
+    dropHalfOutboundInputs*: bool
     sentLocalTick*: bool
     tickAccum*: float
     waitForInputsSince: float
@@ -113,6 +114,7 @@ type
     nextSyncSeq: uint64
     lastAppliedSyncSeq: uint64
     queuedInputs: TickInputs[ActionNames]
+    sentOutboundInputs: TickInputs[ActionNames]
     tickInputs: Table[uint64, Table[int, TickInputs[ActionNames]]]
     localChecksums: Table[uint64, Hash]
 
@@ -293,6 +295,7 @@ proc returnToIdle*(net: var GameNet) =
   net.sentLocalTick = false
   net.tickAccum = 0.0
   net.queuedInputs.setLen(0)
+  net.sentOutboundInputs.setLen(0)
   net.tickInputs.clear()
   net.localChecksums.clear()
   net.nextSyncSeq = 0
@@ -506,6 +509,7 @@ proc updateMatchmaking(
       net.myId = yourId
       net.peers.clear()
       net.queuedInputs.setLen(0)
+      net.sentOutboundInputs.setLen(0)
       net.tickInputs.clear()
       net.localChecksums.clear()
       net.nextSyncSeq = 0
@@ -547,6 +551,7 @@ proc updateMatchmaking(
         status.lastHeard = nowSec
         status.isConnected = true
       net.queuedInputs.setLen(0)
+      net.sentOutboundInputs.setLen(0)
       net.tickAccum = 0.0
       net.sentLocalTick = false
       net.phase = Playing
@@ -664,6 +669,7 @@ proc handlePeerPackets(
         activeTick = syncedSim.simTick
         activeChecksum = syncedChecksum
         net.queuedInputs.setLen(0)
+        net.sentOutboundInputs.setLen(0)
         net.tickInputs.pruneTicksBefore(activeTick)
         for perPlayer in net.tickInputs.mvalues:
           perPlayer.del(net.myId)
@@ -744,6 +750,17 @@ proc updateHolePunching(net: var GameNet, nowSec: float) =
     info "P2P handshakes complete, sending PeerReady", topics = "nat", avgPingMs = fmt"{avgPing:.1f}ms"
     net.serverConn.sendMsg(PeerReady(avgPingMs: avgPing))
 
+proc filterOutboundInputs(
+  net: var GameNet,
+  localInputs: TickInputs[ActionNames],
+): TickInputs[ActionNames] =
+  ## When `dropHalfOutboundInputs` is enabled, drops each outbound action with 50% probability.
+  if not net.dropHalfOutboundInputs:
+    return localInputs
+  for action in localInputs:
+    if net.rng.rand(1) == 0:
+      result.add(action)
+
 proc updatePlaying(
   net: var GameNet,
   activeTick: uint64,
@@ -761,12 +778,19 @@ proc updatePlaying(
   net.tickAccum += dt
   if not net.sentLocalTick and net.tickAccum >= TickInterval:
     net.tickAccum -= TickInterval
-    let localInputs = move net.queuedInputs
+    let
+      localInputs = move net.queuedInputs
+      outboundInputs = net.filterOutboundInputs(localInputs)
     net.queuedInputs.setLen(0)
+
+    if outboundInputs.len < localInputs.len:
+      warn "Debug: dropped outbound inputs", topics = "sync",
+        tick = activeTick, localCount = localInputs.len, sentCount = outboundInputs.len
 
     if activeTick notin net.tickInputs:
       net.tickInputs[activeTick] = default(Table[int, TickInputs[ActionNames]])
     net.tickInputs[activeTick][net.myId] = localInputs
+    net.sentOutboundInputs = outboundInputs
     net.sentLocalTick = true
     net.waitForInputsSince = nowSec
     net.lastInputResend = nowSec
@@ -774,7 +798,7 @@ proc updatePlaying(
     net.broadcastToPeers(PeerInput(
       senderId: net.myId,
       lastTick: activeTick,
-      inputs: localInputs,
+      inputs: net.sentOutboundInputs,
       stateChecksum: activeChecksum,
     ))
 
@@ -795,15 +819,15 @@ proc updatePlaying(
       if completedTick >= 32:
         net.localChecksums.del(completedTick - 32)
       net.tickInputs.del(completedTick)
+      net.sentOutboundInputs.setLen(0)
       net.sentLocalTick = false
       events.add NetEvent(TickReady(inputs: inputsForTick))
     elif nowSec - net.lastInputResend >= InputResendInterval:
       net.lastInputResend = nowSec
-      let resendInputs = net.tickInputs.getOrDefault(activeTick).getOrDefault(net.myId)
       net.broadcastToPeers(PeerInput(
         senderId: net.myId,
         lastTick: activeTick,
-        inputs: resendInputs,
+        inputs: net.sentOutboundInputs,
         stateChecksum: activeChecksum,
       ))
 

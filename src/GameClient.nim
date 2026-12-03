@@ -4,7 +4,7 @@
 
 import std/[hashes, options, strformat, tables]
 import pkg/raylib except Vec2, Vec3, Vec4, Ivec2, Ivec3, Ivec4
-import pkg/[confutils, vmath]
+import pkg/[chronicles, confutils, vmath]
 import pkg/imguin/[cimgui, simple]
 import ./[AppConfig, GameSimulation, GameNetworking, Input, RaylibConverters]
 import ./external/RlImGui
@@ -102,6 +102,10 @@ proc update(client: var GameClientState, dt: float) =
 
   # Collect local inputs for this render frame
   if client.net.phase == Playing and not igGetIO().WantCaptureKeyboard:
+    if isKeyPressed(KeyboardKey.F1):
+      client.net.dropHalfOutboundInputs = not client.net.dropHalfOutboundInputs
+      warn "Toggled debug 50% outbound input drop", topics = "sync",
+        enabled = client.net.dropHalfOutboundInputs
     actions.mapInputsToActionsAndStore(
       frameData.pendingInputs,
       buttonActions,
@@ -150,7 +154,7 @@ proc drawPlaying(client: GameClientState, winW, winH: int) =
       playerAlive = player.isAlive
 
   let
-    topBar = 56
+    topBar = 64
     usableW = winW - 32
     usableH = winH - topBar - 16
     tileSize = max(16, min(usableW div GridCols, usableH div GridRows))
@@ -162,7 +166,11 @@ proc drawPlaying(client: GameClientState, winW, winH: int) =
   let
     role = if playerAlive: fmt"Player {client.net.myId}" else: fmt"Spectating (P{client.net.myId} eliminated)"
     header = fmt"{role} | Leader {client.net.leaderId} | Tick {client.sim.simTick} | UDP:{client.net.peerSock.boundPort} | WASD/Arrows: Move, Space: Bomb"
-  drawText(header, 16, 16, 20, RayWhite)
+    dropStatus = if client.net.dropHalfOutboundInputs: "ON" else: "OFF"
+    dropColor: ColorTuple =
+      if client.net.dropHalfOutboundInputs: (255, 110, 90) else: (160, 165, 175)
+  drawText(header, 16, 14, 20, RayWhite)
+  drawText(fmt"F1: Drop 50% outbound inputs [{dropStatus}]", 16, 38, 16, dropColor)
 
   for y in 0 ..< GridRows:
     for x in 0 ..< GridCols:

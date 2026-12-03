@@ -97,5 +97,6 @@ Common options (`./bin/bomberman-game --help` for the full list):
 5. Move your player on the grid with **WASD** or the **Arrow keys**. Press **Space** to drop a bomb.
    - Each player can have up to two active bombs. Bombs detonate after three seconds and blast up to three tiles in each cardinal direction; arena walls stop the blast.
    - Players caught in a blast are eliminated and remain in the match as spectators. When only one player remains alive, that player wins and clients return to matchmaking after three seconds.
+   - Press **F1** during gameplay to toggle debug fault injection that randomly drops 50% of outbound inputs sent to peers while still executing all inputs locally (useful for demonstrating desync detection and leader `SyncState` recovery).
 
 For quick local multi-client testing on one machine, see [Local Testing Scripts](../dev/local_testing.md).
