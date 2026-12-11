@@ -130,3 +130,19 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_local_test.ps1 -Clients 4
 - **Missing binaries error:** Run `nimble build` first, or pass `--build` (Linux) / `-Build` (Windows).
 - **Matchmaker exits immediately:** Another process is already bound to the selected port. Check `matchmaker.log` in the printed log directory, pass a different port (e.g., `2005`), or stop the existing `bomberman-matchmaker` process.
 - **Clients don't match automatically:** Clients start in the `Idle` state. In each window, pick the same **Lobby size** and click **Find game** to enter the same matchmaking bucket.
+
+---
+
+## Headless Matchmaker Scalability Test
+
+Run the matchmaker load test without starting graphical game clients:
+
+```sh
+nimble testMatchmakerScalability
+```
+
+The test opens 100, 500, and 1,000 simultaneous TCP connections to an ephemeral local
+matchmaker. It queues every client for a four-player lobby, advances the server through
+the probe timeout, and verifies that every client receives a complete `MatchFound`
+roster and `StartHolePunch` message. The test prints elapsed time for each load level and
+fails if any level exceeds 10 seconds.
