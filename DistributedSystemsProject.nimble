@@ -25,3 +25,6 @@ requires "regex >= 0.27.0"
 
 task gendocs, "Generate documentation for the source modules":
   exec "nimble doc --project --index:on --outdir:docs/generated src/GameClient.nim"
+
+task testMatchmakerScalability, "Run the headless matchmaker scalability load test":
+  exec "nim c -r tests/t_matchmaker_scalability.nim"

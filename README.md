@@ -102,6 +102,16 @@ Headless automated tests live under `tests/` and cover TOML config loading (`t_c
 nimble test
 ```
 
+To exercise the matchmaker with 100, 500, and 1,000 simultaneous clients:
+
+```sh
+nimble testMatchmakerScalability
+```
+
+The headless load test verifies that every client is accepted, queued, assigned to a
+four-player lobby, and sent the hole-punching start signal. It also reports each run's
+elapsed time and rejects runs that take longer than 10 seconds.
+
 ---
 
 ## Documentation
